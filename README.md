@@ -2,13 +2,13 @@
 
 # NetworkGUI
 
-Aplicación de escritorio para **Windows 10/11** que permite consultar las interfaces de red del equipo (Ethernet, Wi-Fi y adaptadores virtuales/VPN), alternar entre **DHCP (IP automática)** y **configuración IPv4 manual/estática**, gestionar **perfiles IP reutilizables**, consultar y editar la **tabla de rutas IPv4**, ejecutar **diagnósticos de ping/tracert por interfaz** y administrar las **redes Wi-Fi guardadas**.
+Aplicación de escritorio para **Windows 10/11** que permite consultar las interfaces de red del equipo (Ethernet, Wi-Fi y adaptadores virtuales/VPN), alternar entre **DHCP (IP automática)** y **configuración IPv4 manual/estática**, gestionar **perfiles IP reutilizables**, consultar y editar la **tabla de rutas IPv4**, inspeccionar **puertos abiertos y conexiones activas por proceso**, ejecutar **diagnósticos de ping/tracert por interfaz** y administrar las **redes Wi-Fi guardadas**.
 
 ## Características
 
 - **Interfaz moderna Material Design 3**:
   - Construida con **Flet** (motor Flutter nativo, Material 3) con soporte automático para **tema claro y oscuro** del sistema y selector manual en la barra superior.
-  - Navegación lateral mediante `NavigationRail` (**Interfaces**, **Wi-Fi** cuando existe adaptador Wi-Fi, **Perfiles**, **Rutas** y **Diagnóstico**).
+  - Navegación lateral mediante `NavigationRail` (**Interfaces**, **Wi-Fi** cuando existe adaptador Wi-Fi, **Perfiles**, **Rutas**, **Puertos** y **Diagnóstico**).
   - Todas las consultas PowerShell/`netsh`/`ipconfig`/`ping`/`tracert` se ejecutan en segundo plano sin bloquear la interfaz ni abrir ventanas de consola.
 - **Panel de interfaces de red**:
   - Vista maestro-detalle con tarjetas interactivas para adaptadores Ethernet, Wi-Fi y otros (con interruptor **Mostrar virtuales** para adaptadores Hyper-V, VPN, etc.).
@@ -25,6 +25,11 @@ Aplicación de escritorio para **Windows 10/11** que permite consultar las inter
   - Consulta mediante PowerShell (`Get-NetRoute`) con soporte para rutas activas y persistentes, resaltando la ruta por defecto (`0.0.0.0/0`).
   - Filtros por interfaz, buscador en tiempo real e interruptor **Ocultar multicast/broadcast** activado por defecto.
   - Añadir rutas persistentes o activas (`netsh interface ipv4 add route`) con validación CIDR/IP+máscara y eliminación con confirmación (con advertencia destacada al eliminar `0.0.0.0/0`).
+- **Puertos abiertos y conexiones activas** *(Puertos)*:
+  - Consulta en una sola llamada de PowerShell (`Get-NetTCPConnection` + `Get-NetUDPEndpoint` cruzado con `Get-Process`, con respaldo automático en `psutil`) para ver qué programa escucha en cada puerto local o mantiene conexiones TCP activas (**Escuchando** / **Conexiones activas**).
+  - Buscador en tiempo real (puerto, proceso o dirección), chips de filtro (**TCP**, **UDP**, **Solo localhost** y **Desarrollo** para puertos habituales como `3000-3010`, `4200`, `5000`, `5173`, `5432`, `6379`, `8000`, `8080`, `8443`, `9229`, `27017`, `3306`, `1433`, marcados con insignia **Dev**), interruptor **Ocultar sistema** activado por defecto y ordenación por columnas.
+  - Indicador de alcance (**Solo local**, **Todas las interfaces** con aviso de exposición en red, o **Interfaz específica**), tooltip con la ruta completa del ejecutable, acciones rápidas para **Abrir en navegador** (`http://localhost:<puerto>`), **Copiar URL** y **Terminar proceso** con diálogo de confirmación (protegiendo procesos críticos del sistema y la propia aplicación).
+  - Compatible con la actualización automática cada 5 segundos cuando el interruptor global **Auto** está activado.
 - **Diagnóstico de red** *(Diagnóstico)*:
   - **Ping desde interfaz específica** (`ping -S <ip_origen>`) con selección de adaptador activo, accesos rápidos (puerta de enlace, `8.8.8.8`, `1.1.1.1`), número de paquetes o modo **Continuo (`-t`)**, tamaño de paquete y tiempo de espera.
   - Consola monospace en tiempo real con auto-scroll, botón **Detener** inmediato, estadísticas en vivo (enviados, recibidos, perdidos %, mín/media/máx ms) y gráfica de latencia de los últimos 50 paquetes.
@@ -36,7 +41,7 @@ Aplicación de escritorio para **Windows 10/11** que permite consultar las inter
 
 ## Requisitos de administrador
 
-Modificar la dirección IP, renovar/liberar concesiones DHCP, añadir/eliminar rutas IPv4 o consultar las contraseñas Wi-Fi almacenadas requiere **privilegios de administrador** en Windows (las herramientas de diagnóstico `ping`/`tracert` funcionan sin elevación):
+Modificar la dirección IP, renovar/liberar concesiones DHCP, añadir/eliminar rutas IPv4, consultar las contraseñas Wi-Fi almacenadas o terminar procesos de otros usuarios/servicios requiere **privilegios de administrador** en Windows (las consultas de puertos/conexiones y las herramientas de diagnóstico `ping`/`tracert` funcionan sin elevación):
 
 - El ejecutable compilado (`dist\NetworkGUI.exe`) incluye el manifiesto `--uac-admin`, por lo que Windows solicitará elevación UAC automáticamente al abrirlo.
 - Al ejecutar desde código fuente sin elevar, la aplicación se abre en **modo solo lectura** y muestra un banner superior con el botón **Reiniciar como administrador**.
@@ -86,6 +91,7 @@ networkgui/
 │   ├── netconfig.py    # Validación IPv4 y aplicación con netsh/ipconfig
 │   ├── profiles.py     # Perfiles IP guardados en %APPDATA%\NetworkGUI\profiles.json
 │   ├── routes.py       # Tabla de rutas IPv4 (Get-NetRoute / netsh)
+│   ├── ports.py        # Puertos en escucha, conexiones TCP activas y cierre de procesos
 │   ├── diag.py         # Diagnóstico ping por interfaz (-S) y tracert en streaming
 │   └── wifi.py         # Lectura y gestión de perfiles Wi-Fi con netsh wlan
 ├── run.py              # Punto de entrada

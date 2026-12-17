@@ -6,6 +6,7 @@ import asyncio
 import os
 import sys
 import threading
+import webbrowser
 from datetime import datetime
 from typing import Any, Callable, Optional
 
@@ -29,6 +30,14 @@ from networkgui.netconfig import (
     validate_static_config,
 )
 from networkgui.netinfo import NetInterface, list_interfaces
+from networkgui.ports import (
+    PortEntry,
+    is_dev_port,
+    is_system_port,
+    kill_process as kill_port_process,
+    list_established_connections,
+    list_listening_ports,
+)
 from networkgui.profiles import (
     NetworkProfile,
     delete_profile as delete_ip_profile,
@@ -163,10 +172,10 @@ class NetworkGUIApp:
         self._auto_refresh_task: Optional[Any] = None
         self._show_virtual: bool = False
 
-        # Navegación ("interfaces" | "wifi" | "profiles" | "routes" | "diag")
+        # Navegación ("interfaces" | "wifi" | "profiles" | "routes" | "ports" | "diag")
         self._has_wifi: bool = False
         self._current_page_key: str = "interfaces"
-        self._nav_keys: list[str] = ["interfaces", "profiles", "routes", "diag"]
+        self._nav_keys: list[str] = ["interfaces", "profiles", "routes", "ports", "diag"]
 
         # Estado de interfaces
         self._all_interfaces: list[NetInterface] = []
@@ -197,6 +206,22 @@ class NetworkGUIApp:
         self._routes_filter_iface: str = "all"  # "all" o str(interface_index)
         self._routes_search_query: str = ""
         self._routes_hide_mcast_bcast: bool = True
+
+        # Estado de puertos abiertos / conexiones activas
+        self._ports_mode: str = "listening"  # "listening" | "established"
+        self._ports_listening: list[PortEntry] = []
+        self._ports_established: list[PortEntry] = []
+        self._ports_loaded_once: bool = False
+        self._ports_established_loaded_once: bool = False
+        self._ports_refresh_in_flight: bool = False
+        self._ports_search_query: str = ""
+        self._ports_filter_tcp: bool = True
+        self._ports_filter_udp: bool = True
+        self._ports_filter_localhost: bool = False
+        self._ports_filter_dev: bool = False
+        self._ports_hide_system: bool = True
+        self._ports_sort_col: int = 0
+        self._ports_sort_asc: bool = True
 
         # Estado de diagnóstico (ping / tracert)
         self._diag_selected_alias: Optional[str] = None
@@ -249,6 +274,8 @@ class NetworkGUIApp:
 
     def _on_platform_brightness_change(self, _e: ft.ControlEvent) -> None:
         self._update_theme_toggle_icon()
+        if self._current_page_key == "ports":
+            self._render_ports_view()
         self.page.update()
 
     def _on_toggle_theme(self, _e: ft.ControlEvent) -> None:
@@ -257,6 +284,8 @@ class NetworkGUIApp:
         else:
             self.page.theme_mode = ft.ThemeMode.DARK
         self._update_theme_toggle_icon()
+        if self._current_page_key == "ports":
+            self._render_ports_view()
         self.page.update()
 
     def _on_page_close(self, _e: Optional[ft.ControlEvent] = None) -> None:
@@ -444,6 +473,7 @@ class NetworkGUIApp:
         self._wifi_view = self._build_wifi_view()
         self._profiles_view = self._build_profiles_view()
         self._routes_view = self._build_routes_view()
+        self._ports_view = self._build_ports_view()
         self._diag_view = self._build_diag_view()
 
         self._page_host = ft.Container(
@@ -531,6 +561,14 @@ class NetworkGUIApp:
         self._nav_keys.append("routes")
         dests.append(
             ft.NavigationRailDestination(
+                icon=ft.Icons.SETTINGS_INPUT_COMPONENT_OUTLINED,
+                selected_icon=ft.Icons.SETTINGS_INPUT_COMPONENT,
+                label="Puertos",
+            )
+        )
+        self._nav_keys.append("ports")
+        dests.append(
+            ft.NavigationRailDestination(
                 icon=ft.Icons.NETWORK_PING,
                 selected_icon=ft.Icons.NETWORK_PING,
                 label="Diagnóstico",
@@ -559,6 +597,10 @@ class NetworkGUIApp:
             self._page_host.content = self._routes_view
             self._add_route_fab.disabled = (not self._is_admin) or (self._busy_ops > 0)
             self.page.floating_action_button = self._add_route_fab
+        elif self._current_page_key == "ports":
+            self._render_ports_view()
+            self._page_host.content = self._ports_view
+            self.page.floating_action_button = None
         elif self._current_page_key == "diag":
             self._sync_diag_interfaces()
             self._page_host.content = self._diag_view
@@ -578,6 +620,11 @@ class NetworkGUIApp:
             self.page.run_task(self.refresh_wifi_profiles)
         elif key == "routes" and not self._routes_loaded_once:
             self.page.run_task(self.refresh_routes)
+        elif key == "ports":
+            if self._ports_mode == "listening" and not self._ports_loaded_once:
+                self.page.run_task(self.refresh_ports)
+            elif self._ports_mode == "established" and not self._ports_established_loaded_once:
+                self.page.run_task(self.refresh_ports)
 
     def _on_nav_change(self, e: ft.ControlEvent) -> None:
         idx = e.control.selected_index
@@ -3146,7 +3193,774 @@ class NetworkGUIApp:
             self._set_busy(False)
 
     # ------------------------------------------------------------------
-    # Vista 5: Diagnóstico (Ping desde interfaz + Tracert)
+    # Vista 5: Puertos abiertos y conexiones activas
+    # ------------------------------------------------------------------
+    def _build_ports_view(self) -> ft.Control:
+        self._ports_count_badge = _badge_pill(
+            "0", ft.Colors.SECONDARY_CONTAINER, ft.Colors.ON_SECONDARY_CONTAINER
+        )
+        self._ports_mode_seg = ft.SegmentedButton(
+            selected=["listening"],
+            allow_empty_selection=False,
+            allow_multiple_selection=False,
+            on_change=self._on_ports_mode_change,
+            segments=[
+                ft.Segment(
+                    value="listening",
+                    label=ft.Text("Escuchando"),
+                    icon=ft.Icon(ft.Icons.SENSORS),
+                ),
+                ft.Segment(
+                    value="established",
+                    label=ft.Text("Conexiones activas"),
+                    icon=ft.Icon(ft.Icons.SWAP_HORIZ),
+                ),
+            ],
+        )
+
+        self._ports_clear_search_btn = ft.IconButton(
+            icon=ft.Icons.CLOSE,
+            icon_size=18,
+            visible=False,
+            tooltip="Limpiar búsqueda",
+            on_click=self._on_clear_ports_search,
+        )
+        self._ports_search_field = ft.TextField(
+            hint_text="Buscar puerto, proceso o dirección...",
+            prefix_icon=ft.Icons.SEARCH,
+            suffix=self._ports_clear_search_btn,
+            border=ft.OutlineInputBorder(border_radius=28),
+            dense=True,
+            expand=True,
+            on_change=self._on_ports_search_change,
+        )
+        self._ports_refresh_btn = ft.IconButton(
+            icon=ft.Icons.REFRESH,
+            tooltip="Actualizar puertos",
+            on_click=lambda _e: self.page.run_task(self.refresh_ports),
+        )
+
+        self._ports_chip_tcp = ft.Chip(
+            label=ft.Text("TCP", size=12),
+            selected=True,
+            show_checkmark=True,
+            on_select=self._on_ports_filter_chip_change,
+        )
+        self._ports_chip_udp = ft.Chip(
+            label=ft.Text("UDP", size=12),
+            selected=True,
+            show_checkmark=True,
+            on_select=self._on_ports_filter_chip_change,
+        )
+        self._ports_chip_localhost = ft.Chip(
+            label=ft.Text("Solo localhost", size=12),
+            selected=False,
+            show_checkmark=True,
+            on_select=self._on_ports_filter_chip_change,
+        )
+        self._ports_chip_dev = ft.Chip(
+            label=ft.Text("Desarrollo", size=12),
+            selected=False,
+            show_checkmark=True,
+            tooltip="Puertos frecuentes de desarrollo (3000-3010, 4200, 5000, 5173, 5432, 6379, 8000, 8080, ...)",
+            on_select=self._on_ports_filter_chip_change,
+        )
+        self._ports_hide_system_switch = ft.Switch(
+            value=True,
+            scale=0.85,
+            on_change=self._on_ports_hide_system_toggle,
+        )
+
+        self._ports_table_host = ft.Container(expand=True)
+
+        return ft.Column(
+            controls=[
+                ft.Row(
+                    controls=[
+                        ft.Column(
+                            controls=[
+                                ft.Row(
+                                    controls=[
+                                        ft.Text(
+                                            "Puertos abiertos",
+                                            size=20,
+                                            weight=ft.FontWeight.W_600,
+                                        ),
+                                        self._ports_count_badge,
+                                    ],
+                                    spacing=10,
+                                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                                ),
+                                ft.Text(
+                                    "Inspecciona los puertos locales en escucha y las conexiones TCP activas por proceso.",
+                                    size=13,
+                                    color=ft.Colors.ON_SURFACE_VARIANT,
+                                ),
+                            ],
+                            spacing=2,
+                            expand=True,
+                        ),
+                    ],
+                ),
+                ft.Card(
+                    variant=ft.CardVariant.OUTLINED,
+                    bgcolor=ft.Colors.SURFACE_CONTAINER_LOWEST,
+                    shape=ft.RoundedRectangleBorder(
+                        radius=16,
+                        side=ft.BorderSide(1, ft.Colors.OUTLINE_VARIANT),
+                    ),
+                    margin=0,
+                    content=ft.Container(
+                        padding=ft.Padding.symmetric(horizontal=16, vertical=12),
+                        content=ft.Column(
+                            controls=[
+                                ft.Row(
+                                    controls=[
+                                        self._ports_mode_seg,
+                                        self._ports_search_field,
+                                        self._ports_refresh_btn,
+                                    ],
+                                    spacing=12,
+                                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                                ),
+                                ft.Row(
+                                    controls=[
+                                        ft.Row(
+                                            controls=[
+                                                self._ports_chip_tcp,
+                                                self._ports_chip_udp,
+                                                self._ports_chip_localhost,
+                                                self._ports_chip_dev,
+                                            ],
+                                            spacing=8,
+                                            wrap=True,
+                                            expand=True,
+                                        ),
+                                        ft.Container(
+                                            tooltip="Ocultar procesos del sistema (PID 0/4, svchost, System, lsass, wininit, services)",
+                                            content=ft.Row(
+                                                controls=[
+                                                    ft.Text(
+                                                        "Ocultar sistema",
+                                                        size=13,
+                                                        color=ft.Colors.ON_SURFACE_VARIANT,
+                                                    ),
+                                                    self._ports_hide_system_switch,
+                                                ],
+                                                spacing=4,
+                                                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                                            ),
+                                        ),
+                                    ],
+                                    spacing=12,
+                                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                                ),
+                            ],
+                            spacing=10,
+                        ),
+                    ),
+                ),
+                self._ports_table_host,
+            ],
+            spacing=14,
+            expand=True,
+        )
+
+    def _on_ports_mode_change(self, e: ft.ControlEvent) -> None:
+        sel = e.control.selected
+        new_mode = "established" if (sel and "established" in sel) else "listening"
+        if new_mode == self._ports_mode:
+            return
+        self._ports_mode = new_mode
+        self._ports_sort_col = 0
+        self._ports_sort_asc = True
+        self._ports_chip_udp.disabled = new_mode == "established"
+        self._render_ports_view()
+        self.page.update()
+        if new_mode == "listening" and not self._ports_loaded_once:
+            self.page.run_task(self.refresh_ports)
+        elif new_mode == "established" and not self._ports_established_loaded_once:
+            self.page.run_task(self.refresh_ports)
+
+    def _on_ports_search_change(self, e: ft.ControlEvent) -> None:
+        self._ports_search_query = (e.control.value or "").strip()
+        self._ports_clear_search_btn.visible = bool(self._ports_search_query)
+        self._render_ports_view()
+        self.page.update()
+
+    def _on_clear_ports_search(self, _e: ft.ControlEvent) -> None:
+        self._ports_search_field.value = ""
+        self._ports_search_query = ""
+        self._ports_clear_search_btn.visible = False
+        self._render_ports_view()
+        self.page.update()
+
+    def _on_ports_filter_chip_change(self, _e: ft.ControlEvent) -> None:
+        self._ports_filter_tcp = bool(self._ports_chip_tcp.selected)
+        self._ports_filter_udp = bool(self._ports_chip_udp.selected)
+        self._ports_filter_localhost = bool(self._ports_chip_localhost.selected)
+        self._ports_filter_dev = bool(self._ports_chip_dev.selected)
+        self._render_ports_view()
+        self.page.update()
+
+    def _on_ports_hide_system_toggle(self, e: ft.ControlEvent) -> None:
+        self._ports_hide_system = bool(e.control.value)
+        self._render_ports_view()
+        self.page.update()
+
+    def _on_ports_sort(self, e: ft.DataColumnSortEvent) -> None:
+        col_idx = int(e.column_index)
+        if col_idx == self._ports_sort_col:
+            self._ports_sort_asc = not self._ports_sort_asc
+        else:
+            self._ports_sort_col = col_idx
+            self._ports_sort_asc = True
+        self._render_ports_view()
+        self.page.update()
+
+    def _build_port_scope_chip(self, scope: str) -> ft.Control:
+        dark = self._is_dark_effective()
+        if scope == "Solo local":
+            bg = ft.Colors.with_opacity(0.24, ft.Colors.GREEN_700) if dark else ft.Colors.GREEN_100
+            fg = ft.Colors.GREEN_200 if dark else ft.Colors.GREEN_900
+            return _badge_pill("Solo local", bg, fg, icon=ft.Icons.LOCK_OUTLINE)
+        if scope == "Todas las interfaces":
+            bg = ft.Colors.with_opacity(0.26, ft.Colors.AMBER_700) if dark else ft.Colors.AMBER_100
+            fg = ft.Colors.AMBER_200 if dark else ft.Colors.AMBER_900
+            return ft.Container(
+                tooltip="Accesible desde otros equipos de la red si el firewall lo permite",
+                content=_badge_pill("Todas las interfaces", bg, fg, icon=ft.Icons.PUBLIC),
+            )
+        return _badge_pill(
+            "Interfaz específica",
+            ft.Colors.SURFACE_CONTAINER_HIGH,
+            ft.Colors.ON_SURFACE_VARIANT,
+            icon=ft.Icons.LAN_OUTLINED,
+        )
+
+    async def _open_port_in_browser(self, port: int) -> None:
+        url = f"http://localhost:{port}"
+        try:
+            await asyncio.to_thread(webbrowser.open, url)
+            self._show_snack(f"Abriendo {url} en el navegador...")
+        except Exception as exc:
+            self._show_error_dialog("Abrir en navegador", f"No se pudo abrir {url}: {exc}")
+
+    def _on_kill_port_process_clicked(self, entry: PortEntry) -> None:
+        if entry.pid <= 4 or entry.pid == os.getpid():
+            return
+
+        rows: list[ft.Control] = [
+            self._summary_row("Proceso", entry.process_name),
+            self._summary_row("PID", str(entry.pid), mono=True),
+            self._summary_row("Puerto", f"{entry.protocol} :{entry.port}", mono=True),
+        ]
+        if entry.process_path:
+            rows.append(
+                ft.Row(
+                    controls=[
+                        ft.Text("Ruta:", size=13, color=ft.Colors.ON_SURFACE_VARIANT, width=135),
+                        ft.Text(
+                            entry.process_path,
+                            size=12,
+                            font_family=MONO_FONT,
+                            expand=True,
+                            selectable=True,
+                        ),
+                    ],
+                    spacing=8,
+                    vertical_alignment=ft.CrossAxisAlignment.START,
+                )
+            )
+
+        body = ft.Column(
+            controls=[
+                ft.Text(
+                    "¿Seguro que deseas terminar este proceso? Se cerrarán las conexiones y "
+                    "el puerto quedará libre."
+                ),
+                ft.Container(
+                    bgcolor=ft.Colors.SURFACE_CONTAINER_HIGH,
+                    border_radius=ft.BorderRadius.all(12),
+                    padding=ft.Padding.all(14),
+                    content=ft.Column(rows, spacing=6, tight=True),
+                ),
+            ],
+            spacing=12,
+            tight=True,
+        )
+
+        self._open_confirm_dialog(
+            title="Terminar proceso",
+            content=body,
+            confirm_label="Terminar proceso",
+            destructive=True,
+            on_confirm=lambda: self.page.run_task(self._kill_port_process_task, entry.pid, entry.process_name),
+        )
+
+    async def _kill_port_process_task(self, pid: int, process_name: str) -> None:
+        self._set_busy(True, f"Terminando proceso {process_name} (PID {pid})...")
+        try:
+            ok, msg = await asyncio.to_thread(kill_port_process, pid)
+        except Exception as exc:
+            ok, msg = False, str(exc)
+        finally:
+            self._set_busy(False)
+
+        if ok:
+            self._show_snack(msg)
+            await self.refresh_ports()
+        else:
+            self._show_error_dialog("No se pudo terminar el proceso", msg)
+
+    def _get_filtered_sorted_ports(self) -> tuple[list[PortEntry], int]:
+        source = (
+            self._ports_listening
+            if self._ports_mode == "listening"
+            else self._ports_established
+        )
+        q = self._ports_search_query.lower()
+        filtered: list[PortEntry] = []
+
+        for entry in source:
+            if self._ports_hide_system and is_system_port(entry):
+                continue
+            if self._ports_mode == "listening":
+                if entry.protocol == "TCP" and not self._ports_filter_tcp:
+                    continue
+                if entry.protocol == "UDP" and not self._ports_filter_udp:
+                    continue
+            else:
+                if not self._ports_filter_tcp:
+                    continue
+            if self._ports_filter_localhost and entry.scope != "Solo local":
+                continue
+            if self._ports_filter_dev and not is_dev_port(entry.port):
+                continue
+            if q:
+                remote_part = (
+                    f"{entry.remote_address}:{entry.remote_port or ''}"
+                    if entry.remote_address
+                    else ""
+                )
+                haystack = (
+                    f"{entry.port} {entry.protocol} {entry.local_address} "
+                    f"{entry.scope} {entry.process_name} {entry.pid} "
+                    f"{entry.process_path} {remote_part}"
+                ).lower()
+                if q not in haystack:
+                    continue
+            filtered.append(entry)
+
+        col = self._ports_sort_col
+        if self._ports_mode == "listening":
+            def _key(e: PortEntry) -> Any:
+                if col == 1:
+                    return (e.protocol, e.port, e.local_address)
+                if col == 2:
+                    return (e.local_address.lower(), e.port)
+                if col == 3:
+                    return (e.scope.lower(), e.port)
+                if col == 4:
+                    return (e.process_name.lower(), e.pid, e.port)
+                return (e.port, e.protocol, e.local_address)
+        else:
+            def _key(e: PortEntry) -> Any:
+                if col == 1:
+                    return (e.local_address.lower(), e.port)
+                if col == 2:
+                    return (e.remote_address.lower(), e.remote_port or 0, e.port)
+                if col == 3:
+                    return (e.process_name.lower(), e.pid, e.port)
+                return (e.port, e.remote_address.lower(), e.remote_port or 0)
+
+        filtered.sort(key=_key, reverse=not self._ports_sort_asc)
+        return filtered, len(source)
+
+    def _render_ports_view(self) -> None:
+        is_listening = self._ports_mode == "listening"
+        self._ports_chip_udp.disabled = not is_listening
+        self._ports_refresh_btn.disabled = self._ports_refresh_in_flight
+
+        filtered, total = self._get_filtered_sorted_ports()
+        self._ports_count_badge.content.controls[0].value = (
+            f"{len(filtered)} / {total}" if total else "0"
+        )
+
+        loaded = (
+            self._ports_loaded_once
+            if is_listening
+            else self._ports_established_loaded_once
+        )
+
+        if not filtered:
+            empty_title = (
+                "Sin puertos que coincidan"
+                if total > 0
+                else (
+                    "Sin puertos en escucha"
+                    if (loaded and is_listening)
+                    else (
+                        "Sin conexiones activas"
+                        if loaded
+                        else "Cargando puertos..."
+                    )
+                )
+            )
+            empty_sub = (
+                "Prueba desactivar «Ocultar sistema» o ajustar los filtros y la búsqueda."
+                if total > 0
+                else (
+                    "No se encontraron entradas abiertas en este momento."
+                    if loaded
+                    else "Consultando puertos y procesos del sistema..."
+                )
+            )
+            self._ports_table_host.content = ft.Card(
+                variant=ft.CardVariant.OUTLINED,
+                bgcolor=ft.Colors.SURFACE_CONTAINER_LOWEST,
+                shape=ft.RoundedRectangleBorder(
+                    radius=16,
+                    side=ft.BorderSide(1, ft.Colors.OUTLINE_VARIANT),
+                ),
+                margin=0,
+                content=_empty_state(
+                    ft.Icons.SETTINGS_INPUT_COMPONENT_OUTLINED,
+                    empty_title,
+                    empty_sub,
+                ),
+            )
+            return
+
+        own_pid = os.getpid()
+        busy = self._busy_ops > 0
+        rows: list[ft.DataRow] = []
+
+        for entry in filtered:
+            port_controls: list[ft.Control] = [
+                ft.Text(
+                    str(entry.port),
+                    font_family=MONO_FONT,
+                    size=13,
+                    weight=ft.FontWeight.W_700,
+                    color=ft.Colors.PRIMARY if is_dev_port(entry.port) else ft.Colors.ON_SURFACE,
+                )
+            ]
+            if is_dev_port(entry.port):
+                port_controls.append(
+                    _badge_pill(
+                        "Dev",
+                        ft.Colors.TERTIARY_CONTAINER,
+                        ft.Colors.ON_TERTIARY_CONTAINER,
+                    )
+                )
+
+            proc_tooltip = (
+                entry.process_path
+                if entry.process_path
+                else f"{entry.process_name} (PID {entry.pid}) — ruta no disponible"
+            )
+            proc_cell = ft.Container(
+                tooltip=proc_tooltip,
+                content=ft.Row(
+                    controls=[
+                        ft.Text(
+                            entry.process_name,
+                            size=13,
+                            weight=ft.FontWeight.W_500,
+                            max_lines=1,
+                            overflow=ft.TextOverflow.ELLIPSIS,
+                        ),
+                        ft.Text(
+                            f"PID {entry.pid}",
+                            size=11,
+                            font_family=MONO_FONT,
+                            color=ft.Colors.ON_SURFACE_VARIANT,
+                        ),
+                    ],
+                    spacing=8,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
+            )
+
+            is_protected = entry.pid <= 4 or entry.pid == own_pid
+            can_kill = (not is_protected) and (not busy)
+            kill_tooltip = (
+                "Proceso protegido del sistema"
+                if entry.pid <= 4
+                else (
+                    "No se puede terminar la propia aplicación"
+                    if entry.pid == own_pid
+                    else f"Terminar proceso {entry.process_name} (PID {entry.pid})"
+                )
+            )
+            kill_btn = ft.IconButton(
+                icon=ft.Icons.STOP_CIRCLE_OUTLINED,
+                icon_size=19,
+                icon_color=ft.Colors.ERROR if can_kill else ft.Colors.OUTLINE,
+                disabled=not can_kill,
+                tooltip=kill_tooltip,
+                on_click=lambda _e, item=entry: self._on_kill_port_process_clicked(item),
+            )
+
+            if is_listening:
+                proto_chip = _badge_pill(
+                    entry.protocol,
+                    (
+                        ft.Colors.PRIMARY_CONTAINER
+                        if entry.protocol == "TCP"
+                        else ft.Colors.SECONDARY_CONTAINER
+                    ),
+                    (
+                        ft.Colors.ON_PRIMARY_CONTAINER
+                        if entry.protocol == "TCP"
+                        else ft.Colors.ON_SECONDARY_CONTAINER
+                    ),
+                )
+                addr_cell = ft.Container(
+                    tooltip=f"IPv{entry.ip_version}: {entry.local_address}:{entry.port}",
+                    content=ft.Text(
+                        entry.local_address,
+                        font_family=MONO_FONT,
+                        size=13,
+                    ),
+                )
+                action_controls: list[ft.Control] = []
+                if entry.protocol == "TCP":
+                    url = f"http://localhost:{entry.port}"
+                    action_controls.append(
+                        ft.IconButton(
+                            icon=ft.Icons.OPEN_IN_NEW,
+                            icon_size=18,
+                            tooltip=f"Abrir en navegador ({url})",
+                            on_click=lambda _e, p=entry.port: self.page.run_task(
+                                self._open_port_in_browser, p
+                            ),
+                        )
+                    )
+                    action_controls.append(
+                        ft.IconButton(
+                            icon=ft.Icons.CONTENT_COPY,
+                            icon_size=18,
+                            tooltip=f"Copiar URL ({url})",
+                            on_click=lambda _e, u=url: self.page.run_task(
+                                self._copy_to_clipboard,
+                                u,
+                                f"URL copiada: {u}",
+                            ),
+                        )
+                    )
+                action_controls.append(kill_btn)
+
+                rows.append(
+                    ft.DataRow(
+                        cells=[
+                            ft.DataCell(
+                                ft.Row(
+                                    port_controls,
+                                    spacing=6,
+                                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                                )
+                            ),
+                            ft.DataCell(proto_chip),
+                            ft.DataCell(addr_cell),
+                            ft.DataCell(self._build_port_scope_chip(entry.scope)),
+                            ft.DataCell(proc_cell),
+                            ft.DataCell(
+                                ft.Row(
+                                    action_controls,
+                                    spacing=0,
+                                    tight=True,
+                                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                                )
+                            ),
+                        ]
+                    )
+                )
+            else:
+                remote_str = (
+                    f"{entry.remote_address}:{entry.remote_port}"
+                    if entry.remote_port
+                    else (entry.remote_address or "—")
+                )
+                action_controls = [
+                    ft.IconButton(
+                        icon=ft.Icons.CONTENT_COPY,
+                        icon_size=18,
+                        tooltip=f"Copiar destino ({remote_str})",
+                        on_click=lambda _e, r=remote_str: self.page.run_task(
+                            self._copy_to_clipboard,
+                            r,
+                            f"Destino copiado: {r}",
+                        ),
+                    ),
+                    kill_btn,
+                ]
+                rows.append(
+                    ft.DataRow(
+                        cells=[
+                            ft.DataCell(
+                                ft.Row(
+                                    port_controls,
+                                    spacing=6,
+                                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                                )
+                            ),
+                            ft.DataCell(
+                                ft.Text(
+                                    entry.local_address,
+                                    font_family=MONO_FONT,
+                                    size=13,
+                                )
+                            ),
+                            ft.DataCell(
+                                ft.Text(
+                                    remote_str,
+                                    font_family=MONO_FONT,
+                                    size=13,
+                                )
+                            ),
+                            ft.DataCell(proc_cell),
+                            ft.DataCell(
+                                ft.Row(
+                                    action_controls,
+                                    spacing=0,
+                                    tight=True,
+                                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                                )
+                            ),
+                        ]
+                    )
+                )
+
+        if is_listening:
+            columns = [
+                ft.DataColumn(
+                    label=ft.Text("Puerto", weight=ft.FontWeight.W_600),
+                    on_sort=self._on_ports_sort,
+                ),
+                ft.DataColumn(
+                    label=ft.Text("Protocolo", weight=ft.FontWeight.W_600),
+                    on_sort=self._on_ports_sort,
+                ),
+                ft.DataColumn(
+                    label=ft.Text("Dirección", weight=ft.FontWeight.W_600),
+                    on_sort=self._on_ports_sort,
+                ),
+                ft.DataColumn(
+                    label=ft.Text("Alcance", weight=ft.FontWeight.W_600),
+                    on_sort=self._on_ports_sort,
+                ),
+                ft.DataColumn(
+                    label=ft.Text("Proceso", weight=ft.FontWeight.W_600),
+                    on_sort=self._on_ports_sort,
+                ),
+                ft.DataColumn(label=ft.Text("Acciones", weight=ft.FontWeight.W_600)),
+            ]
+        else:
+            columns = [
+                ft.DataColumn(
+                    label=ft.Text("Puerto", weight=ft.FontWeight.W_600),
+                    on_sort=self._on_ports_sort,
+                ),
+                ft.DataColumn(
+                    label=ft.Text("Dirección local", weight=ft.FontWeight.W_600),
+                    on_sort=self._on_ports_sort,
+                ),
+                ft.DataColumn(
+                    label=ft.Text("Remoto", weight=ft.FontWeight.W_600),
+                    on_sort=self._on_ports_sort,
+                ),
+                ft.DataColumn(
+                    label=ft.Text("Proceso", weight=ft.FontWeight.W_600),
+                    on_sort=self._on_ports_sort,
+                ),
+                ft.DataColumn(label=ft.Text("Acciones", weight=ft.FontWeight.W_600)),
+            ]
+
+        max_sort_col = len(columns) - 2
+        sort_idx = min(self._ports_sort_col, max_sort_col)
+
+        table = ft.DataTable(
+            heading_row_color=ft.Colors.SURFACE_CONTAINER_LOW,
+            column_spacing=18,
+            horizontal_margin=16,
+            data_row_min_height=46,
+            data_row_max_height=54,
+            divider_thickness=0.6,
+            sort_column_index=sort_idx,
+            sort_ascending=self._ports_sort_asc,
+            columns=columns,
+            rows=rows,
+        )
+
+        self._ports_table_host.content = ft.Card(
+            variant=ft.CardVariant.OUTLINED,
+            bgcolor=ft.Colors.SURFACE_CONTAINER_LOWEST,
+            clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
+            shape=ft.RoundedRectangleBorder(
+                radius=16,
+                side=ft.BorderSide(1, ft.Colors.OUTLINE_VARIANT),
+            ),
+            margin=0,
+            content=ft.Container(
+                expand=True,
+                content=ft.Column(
+                    scroll=ft.ScrollMode.AUTO,
+                    horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+                    expand=True,
+                    controls=[table],
+                ),
+            ),
+        )
+
+    async def refresh_ports(self, silent: bool = False) -> None:
+        if self._ports_refresh_in_flight or self._closed:
+            return
+        self._ports_refresh_in_flight = True
+        mode = self._ports_mode
+        if not silent:
+            label = (
+                "Consultando puertos en escucha..."
+                if mode == "listening"
+                else "Consultando conexiones TCP activas..."
+            )
+            self._set_busy(True, label)
+        try:
+            if mode == "listening":
+                entries = await asyncio.to_thread(list_listening_ports, True)
+            else:
+                entries = await asyncio.to_thread(list_established_connections)
+        except Exception as exc:
+            self._ports_refresh_in_flight = False
+            if not silent:
+                self._set_busy(False, f"Error al consultar puertos: {exc}")
+            return
+
+        self._ports_refresh_in_flight = False
+        if self._closed:
+            return
+
+        if mode == "listening":
+            self._ports_listening = entries
+            self._ports_loaded_once = True
+        else:
+            self._ports_established = entries
+            self._ports_established_loaded_once = True
+
+        self._timestamp_text.value = (
+            f"Última actualización: {datetime.now().strftime('%H:%M:%S')}"
+        )
+        if self._current_page_key == "ports":
+            self._render_ports_view()
+
+        if silent:
+            self.page.update()
+        else:
+            self._set_busy(False)
+
+    # ------------------------------------------------------------------
+    # Vista 6: Diagnóstico (Ping desde interfaz + Tracert)
     # ------------------------------------------------------------------
     def _build_diag_view(self) -> ft.Control:
         border = ft.OutlineInputBorder(border_radius=12)
@@ -3904,6 +4718,8 @@ class NetworkGUIApp:
             self._render_profiles_page()
         elif self._current_page_key == "routes":
             self._render_routes_view()
+        elif self._current_page_key == "ports":
+            self._render_ports_view()
         elif self._current_page_key == "diag":
             self._sync_diag_interfaces()
         self._set_busy(False)
@@ -3979,6 +4795,8 @@ class NetworkGUIApp:
                     await self.refresh_wifi_profiles()
                 elif self._current_page_key == "routes":
                     await self.refresh_routes()
+                elif self._current_page_key == "ports":
+                    await self.refresh_ports(silent=True)
                 elif self._current_page_key == "diag":
                     if not self._diag_running and not self._refresh_in_flight:
                         await self.refresh_interfaces(prefill_form=False)
@@ -3992,6 +4810,8 @@ class NetworkGUIApp:
             self.page.run_task(self.refresh_wifi_profiles)
         elif self._current_page_key == "routes":
             self.page.run_task(self.refresh_routes)
+        elif self._current_page_key == "ports":
+            self.page.run_task(self.refresh_ports)
         else:
             self.page.run_task(self.refresh_interfaces, not self._form_dirty)
 
@@ -4026,6 +4846,8 @@ class NetworkGUIApp:
             self._render_profiles_page()
         elif self._current_page_key == "routes":
             self._render_routes_view()
+        elif self._current_page_key == "ports":
+            self._render_ports_view()
         if not self._closed:
             self.page.update()
 
