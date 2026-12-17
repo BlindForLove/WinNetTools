@@ -31,7 +31,7 @@ NetworkGUI es **portable**: un único `.exe` que funciona sin instalar nada (ni 
 
 1. Descarga **[NetworkGUI.exe](https://github.com/BlindForLove/NetworkGUI/releases/latest/download/NetworkGUI.exe)** (o desde la página de [Releases](https://github.com/BlindForLove/NetworkGUI/releases/latest)).
 2. Haz doble clic. Si aparece *"Windows protegió su PC"*, pulsa **Más información → Ejecutar de todas formas** ([¿por qué?](#aviso-windows)).
-3. Acepta el aviso de **permisos de administrador**: Windows los exige para cambiar IP/DNS, renovar o liberar DHCP, añadir o borrar rutas, ver contraseñas Wi-Fi guardadas y terminar procesos.
+3. Acepta el aviso de **permisos de administrador**: Windows los exige para cambiar IP/DNS, renovar o liberar DHCP, añadir o borrar rutas, ver contraseñas Wi-Fi guardadas, terminar procesos y aplicar los arreglos del asistente. Sin ellos la app funciona en modo solo lectura.
 
 Puedes guardarlo donde quieras (escritorio, USB…) y usarlo en cualquier PC con Windows 10/11.
 
@@ -87,9 +87,44 @@ Las **actualizaciones automáticas** que hace la propia app no vuelven a mostrar
   </tr>
 </table>
 
+### Asistente «No tengo Internet»
+
+Cuando algo falla, el asistente revisa la conexión paso a paso y te dice en palabras normales qué pasa:
+
+1. **Adaptador**: si está conectado, si tiene IPv4 y si es una IP automática `169.254.x.x` (el router no ha dado IP). En Wi-Fi muestra la red conectada.
+2. **Puerta de enlace**: ping al router desde la IP de esa interfaz.
+3. **Internet por IP**: ping a `1.1.1.1` y `8.8.8.8`.
+4. **Servidores DNS**: pregunta directamente a cada DNS de la interfaz (sin pasar por la caché de Windows) y mide cuánto tarda. Si fallan, prueba Cloudflare, Google y Quad9.
+5. **Resolución de Windows** y **acceso web**, que también detecta portales cautivos de hoteles o cafeterías.
+
+Al final propone arreglos concretos: cambiar el DNS de esa interfaz al proveedor que mejor responda (guardando el anterior para poder **deshacerlo**), renovar la IP, vaciar la caché DNS, reiniciar el adaptador, volver a DHCP o, como último recurso, restablecer la pila de red. Nada se aplica sin que lo confirmes, todos piden permisos de administrador y, tras aplicar uno, el diagnóstico se repite solo.
+
+<div align="center">
+  <img src="docs/screenshots/asistente.png" alt="Asistente de conexión con comprobaciones y arreglo sugerido" width="88%">
+</div>
+
+### Prueba de velocidad y Dispositivos en mi red
+
+- **Velocidad**: mide bajada, subida, ping y jitter contra los servidores de Cloudflare desde la interfaz que elijas (o la ruta del sistema), para comparar por ejemplo el cable con la Wi-Fi. Muestra la velocidad en directo, descarta el arranque lento de TCP y guarda un historial en `%APPDATA%\NetworkGUI\speedtest_history.json`. Cada prueba consume entre 100 y 300 MB aproximadamente, según tu conexión.
+- **Dispositivos**: busca los equipos conectados a la red local de una interfaz (ping en paralelo más la tabla ARP, para encontrar también los que no responden al ping) y muestra IP, nombre, fabricante, MAC y latencia. Marca el router, tu propio PC y los móviles que usan **MAC aleatoria**. Desde cada fila puedes copiar la IP o la MAC, o lanzar un ping en Diagnóstico.
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/velocidad.png" alt="Prueba de velocidad con gráfica en vivo e historial" width="100%"><br>
+      <sub><b>Velocidad</b> — Bajada, subida, ping y jitter por interfaz</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/dispositivos.png" alt="Dispositivos encontrados en la red local" width="100%"><br>
+      <sub><b>Dispositivos</b> — Equipos de tu red con fabricante y nombre</sub>
+    </td>
+  </tr>
+</table>
+
 ### Redes Wi-Fi guardadas y Perfiles IP reutilizables
 
 - **Wi-Fi** *(visible automáticamente si el equipo dispone de adaptador inalámbrico)*: gestionado mediante la **Native Wifi API (`wlanapi.dll`)**, con buscador en tiempo real, indicador de red **Conectada**, perfiles de **Directiva de Grupo** en modo solo lectura, tipo de autenticación/cifrado, visualización bajo demanda y copia de la contraseña guardada, conexión rápida y eliminación con confirmación.
+- **Wi-Fi cercanas**: en la pestaña *Cercanas* de la misma página aparecen las redes que hay a tu alrededor (también las ocultas), con señal en dBm y %, canal, banda (2.4, 5 o 6 GHz), seguridad y BSSID. Una gráfica muestra cuántas redes hay en cada canal y te sugiere el canal menos saturado de 2.4 GHz (teniendo en cuenta que los canales vecinos se solapan). Con **Auto** activado, vuelve a escanear cada 10 segundos mientras la tienes abierta.
 - **Perfiles IP**: guarda, carga en el formulario o aplica con un clic configuraciones IPv4 frecuentes almacenadas en `%APPDATA%\NetworkGUI\profiles.json`.
 
 <table>
@@ -99,9 +134,16 @@ Las **actualizaciones automáticas** que hace la propia app no vuelven a mostrar
       <sub><b>Wi-Fi</b> — Perfiles guardados y consulta de clave</sub>
     </td>
     <td align="center" width="50%">
+      <img src="docs/screenshots/wifi-cercanas.png" alt="Redes Wi-Fi cercanas y ocupación de canales" width="100%"><br>
+      <sub><b>Wi-Fi cercanas</b> — Señal, canales y seguridad</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
       <img src="docs/screenshots/perfiles.png" alt="Perfiles IP guardados" width="100%"><br>
       <sub><b>Perfiles IP</b> — Configuraciones reutilizables</sub>
     </td>
+    <td width="50%"></td>
   </tr>
 </table>
 
@@ -200,7 +242,9 @@ $env:NETWORKGUI_DEMO = "1"
 .\.venv\Scripts\python.exe run.py
 ```
 
-En modo demo se cargan adaptadores ficticios (Ethernet estática, Wi-Fi DHCP y adaptador virtual WSL), perfiles Wi-Fi con claves de prueba, tabla de rutas, puertos de desarrollo y simulación de `ping`/`tracert`. Todas las acciones de escritura se simulan de forma segura sin aplicar cambios en Windows.
+En modo demo se cargan adaptadores ficticios (Ethernet estática, Wi-Fi DHCP y adaptador virtual WSL), perfiles Wi-Fi con claves de prueba, redes Wi-Fi cercanas, tabla de rutas, puertos de desarrollo, una docena de dispositivos de red inventados y simulaciones de `ping`/`tracert`, de la prueba de velocidad y del asistente (en la Wi-Fi demo el DNS del router no responde, para ver el arreglo propuesto). Todas las acciones de escritura se simulan sin aplicar cambios en Windows y no se genera tráfico de red.
+
+Para abrir directamente una página (útil para capturas) se puede añadir `NETWORKGUI_DEMO_PAGE` con uno de estos valores: `interfaces`, `wifi`, `wifi-cercanas`, `perfiles`, `rutas`, `puertos`, `diagnostico`, `asistente`, `velocidad` o `dispositivos`. En las tres últimas la prueba, el diagnóstico o el escaneo arrancan solos.
 
 ---
 
@@ -227,10 +271,21 @@ networkgui/
 │   ├── routes.py            # Tabla de rutas IPv4 (Get-NetRoute / netsh)
 │   ├── ports.py             # Puertos en escucha, conexiones TCP activas y cierre protegido de procesos
 │   ├── diag.py              # Diagnóstico ping por interfaz (-S) y tracert en streaming
-│   └── wifi.py              # Lectura y gestión de perfiles Wi-Fi mediante Native Wifi API (wlanapi.dll)
+│   ├── wifi.py              # Perfiles Wi-Fi y escáner de redes cercanas (Native Wifi API, wlanapi.dll)
+│   ├── speedtest.py         # Prueba de velocidad contra Cloudflare e historial
+│   ├── troubleshoot.py      # Asistente «No tengo Internet»: comprobaciones, veredicto y arreglos
+│   ├── lanscan.py           # Dispositivos de la red local (ICMP con iphlpapi.dll, tabla ARP, fabricante)
+│   ├── ui_common.py         # Piezas de interfaz compartidas
+│   ├── ui_assistant.py      # Página Asistente
+│   ├── ui_speedtest.py      # Página Velocidad
+│   ├── ui_lanscan.py        # Página Dispositivos
+│   ├── ui_wifiscan.py       # Pestaña Wi-Fi «Cercanas»
+│   └── data/
+│       └── oui.tsv.gz       # Fabricantes por prefijo MAC (registro MA-L del IEEE, comprimido)
 ├── tests/                   # Pruebas unitarias (unittest)
 ├── tools/
-│   └── make_icon.py         # Generador reproducible de icon.png e icon.ico
+│   ├── make_icon.py         # Generador reproducible de icon.png e icon.ico
+│   └── update_oui.py        # Regenera data/oui.tsv.gz desde el CSV oficial del IEEE
 ├── run.py                   # Punto de entrada
 ├── build.ps1                # Script de compilación a dist\NetworkGUI.exe
 ├── requirements.txt         # Dependencias de ejecución y empaquetado
@@ -243,9 +298,14 @@ networkgui/
 
 ## Seguridad y privacidad
 
-- **Local y sin telemetría**: NetworkGUI se ejecuta íntegramente en tu equipo y no envía datos a ningún sitio. Las únicas conexiones externas son las que inicias tú (`ping`, `tracert`, abrir en el navegador) y la **búsqueda de actualizaciones**, que solo consulta la última versión publicada en GitHub (se puede desactivar).
+- **Local y sin telemetría**: NetworkGUI se ejecuta íntegramente en tu equipo y no envía datos a ningún sitio. Las únicas conexiones externas son las que inicias tú y la **búsqueda de actualizaciones**, que solo consulta la última versión publicada en GitHub (se puede desactivar). Las que inicias tú son:
+  - `ping`, `tracert` y abrir enlaces en el navegador.
+  - La **prueba de velocidad**, que se conecta a `speed.cloudflare.com` y descarga y sube datos de relleno (unos 100–300 MB por prueba; tenlo en cuenta con tarifas de datos limitadas). Cloudflare ve tu IP pública como en cualquier web.
+  - El **asistente**, que hace ping a tu router, a `1.1.1.1` y `8.8.8.8`, consultas DNS a tus servidores y a Cloudflare, Google y Quad9, y una petición a `www.msftconnecttest.com` (la misma prueba que usa Windows para saber si hay Internet).
+- **Escaneo de red solo local**: *Dispositivos* solo explora la subred de la interfaz elegida (como mucho una /22, 1022 direcciones; si es mayor, propone la /24 de tu IP). Nunca sale de tu red local y no abre conexiones a los equipos que encuentra, solo hace ping, lee la tabla ARP de Windows y pide su nombre al DNS.
+- **Arreglos con confirmación**: el asistente nunca cambia nada por su cuenta. Cada arreglo se aplica solo a la interfaz analizada (por su índice), pide confirmación y permisos de administrador, y el cambio de DNS guarda la configuración anterior en `%APPDATA%\NetworkGUI\dns_backup.json` para poder deshacerlo.
 - **Claves Wi-Fi bajo demanda**: las contraseñas Wi-Fi nunca se almacenan ni se envían fuera de la aplicación; la carga de metadatos de la lista nunca solicita claves, y la contraseña en texto claro solo se consulta al sistema Windows (`wlanapi.dll` con `WLAN_PROFILE_GET_PLAINTEXT_KEY`) cuando seleccionas un perfil concreto con permisos de administrador, permaneciendo oculta hasta que decides revelarla o copiarla.
-- **Sin inyección de shell ni binary planting**: todos los comandos de sistema (`powershell.exe`, `netsh.exe`, `ping.exe`, `tracert.exe`) se ejecutan con rutas absolutas bajo `%SystemRoot%\System32`, directorio de trabajo seguro (`System32`), listas de argumentos (`shell=False`) y validación previa de entradas.
+- **Sin inyección de shell ni binary planting**: todos los comandos de sistema (`powershell.exe`, `netsh.exe`, `ping.exe`, `tracert.exe`) y las DLL (`wlanapi.dll`, `iphlpapi.dll`) se cargan con rutas absolutas bajo `%SystemRoot%\System32`, directorio de trabajo seguro (`System32`), listas de argumentos (`shell=False`) y validación previa de entradas.
 - **Protección contra errores**: las operaciones destructivas (liberar IP, eliminar rutas críticas como la ruta por defecto, loopback o locales/en enlace, olvidar redes Wi-Fi o finalizar procesos) solicitan confirmación previa. El cierre de procesos bloquea en backend e interfaz PIDs ≤ 4, procesos críticos de Windows (`lsass.exe`, `services.exe`, `svchost.exe`, `csrss.exe`, `wininit.exe`, `winlogon.exe`, `smss.exe`, `dwm.exe`, etc.), cuentas `SYSTEM` / `LOCAL SERVICE` / `NETWORK SERVICE`, procesos protegidos al ejecutar elevado, la propia aplicación (y su proceso hijo/bootloader) y valida nombre y `create_time` justo antes de terminar frente a reutilización de PID.
 
 ---

@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import random
 import threading
 import time
 from dataclasses import dataclass
-from typing import Callable, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 from networkgui.diag import (
     PingStats,
@@ -47,13 +48,22 @@ from networkgui.routes import (
     list_routes as real_list_routes,
     validate_route_input,
 )
+from networkgui import lanscan as _lanscan
+from networkgui import speedtest as _speedtest
+from networkgui import troubleshoot as _troubleshoot
+from networkgui.lanscan import LanDevice, LanScanResult
+from networkgui.speedtest import SpeedtestProgress, SpeedtestResult
+from networkgui.troubleshoot import DnsBackup, DnsQueryResult, Probes, WebProbeResult
 from networkgui.wifi import (
+    NearbyNetwork,
+    WifiScanResult,
     WifiProfileDetails,
     connect_profile as real_connect_wifi_profile,
     delete_profile as real_delete_wifi_profile,
     get_connected_ssids as real_get_connected_ssids,
     get_profile_details as real_get_wifi_profile_details,
     list_saved_profiles as real_list_wifi_profiles,
+    scan_nearby_networks as real_scan_nearby_networks,
 )
 
 
@@ -90,6 +100,20 @@ class DataProvider:
     get_wifi_profile_details: Callable[..., WifiProfileDetails]
     connect_wifi_profile: Callable[..., tuple[bool, str]]
     delete_wifi_profile: Callable[..., tuple[bool, str]]
+    # v1.1.0
+    run_speedtest: Callable[..., SpeedtestResult]
+    load_speedtest_history: Callable[[], list[dict[str, Any]]]
+    save_speedtest_result: Callable[[SpeedtestResult], list[dict[str, Any]]]
+    clear_speedtest_history: Callable[[], None]
+    scan_nearby_wifi: Callable[..., WifiScanResult]
+    make_troubleshoot_probes: Callable[[], Probes]
+    change_dns: Callable[[int, str, list[str]], tuple[bool, str]]
+    restore_dns: Callable[[], tuple[bool, str]]
+    load_dns_backup: Callable[[], Optional[DnsBackup]]
+    flush_dns_cache: Callable[[], tuple[bool, str]]
+    restart_adapter: Callable[[int, str], tuple[bool, str]]
+    reset_network_stack: Callable[[], tuple[bool, str]]
+    scan_lan: Callable[..., LanScanResult]
 
 
 # ----------------------------------------------------------------------
@@ -101,6 +125,9 @@ def _demo_is_admin() -> bool:
 
 def _demo_restart_as_admin() -> tuple[bool, str]:
     return True, "Ejecutando con privilegios de administrador (demo)."
+
+
+_DEMO_STATE: dict[str, Any] = {"dns_override": {}, "dns_backup": None}
 
 
 def _demo_list_interfaces(include_virtual: bool = False) -> list[NetInterface]:
@@ -136,7 +163,7 @@ def _demo_list_interfaces(include_virtual: bool = False) -> list[NetInterface]:
             prefix=24,
             mask="255.255.255.0",
             gateway="192.168.1.1",
-            dns=["192.168.1.1", "1.1.1.1"],
+            dns=list(_DEMO_STATE["dns_override"].get(17, ["192.168.1.1"])),
             dhcp=True,
             ssid="Casa_5G",
             interface_index=17,
@@ -692,6 +719,325 @@ def _demo_tracert_stream(
     return True, "Tracert completado (demo)."
 
 
+# ----------------------------------------------------------------------
+# v1.1.0: velocidad, Wi-Fi cercanas, asistente y dispositivos (todo simulado)
+# ----------------------------------------------------------------------
+def _demo_fast() -> bool:
+    return bool(os.environ.get("NETWORKGUI_DEMO_FAST"))
+
+
+def _demo_run_speedtest(
+    source_ip: Optional[str] = None,
+    *,
+    interface_alias: str = "",
+    interface_type: str = "",
+    progress_cb: Optional[Callable[[SpeedtestProgress], None]] = None,
+    stop_event: Optional[threading.Event] = None,
+) -> SpeedtestResult:
+    """Simula una prueba de velocidad animada (fibra 600/300) sin generar tráfico."""
+    ev = stop_event or threading.Event()
+    rng = random.Random(7)
+    server = "Cloudflare · Madrid (MAD)"
+    result = SpeedtestResult(
+        timestamp=time.strftime("%Y-%m-%dT%H:%M:%S"),
+        interface_alias=interface_alias or "Automática",
+        interface_type=interface_type,
+        source_ip=source_ip or "",
+        server=server,
+    )
+    speed = 0.35 if _demo_fast() else 1.0
+
+    def _emit(p: SpeedtestProgress) -> None:
+        if progress_cb is not None:
+            progress_cb(p)
+
+    samples: list[float] = []
+    for i in range(_speedtest.LATENCY_SAMPLES):
+        if ev.wait(0.06 * speed):
+            result.cancelled = True
+            return result
+        samples.append(9.2 + rng.uniform(-0.9, 1.6))
+        ping, jitter = _speedtest.compute_latency_stats(samples)
+        _emit(SpeedtestProgress(phase="latency", fraction=(i + 1) / 20, ping_ms=ping, jitter_ms=jitter, server=server))
+    result.ping_ms, result.jitter_ms = _speedtest.compute_latency_stats(samples)
+
+    def _phase(name: str, target: float, seconds: float, base: SpeedtestProgress) -> tuple[float, list[float]]:
+        series: list[float] = []
+        steps = int(seconds / 0.2)
+        for k in range(steps):
+            if ev.wait(0.2 * speed):
+                raise _DemoCancel()
+            t = (k + 1) * 0.2
+            ramp = min(1.0, t / 1.4)
+            val = target * (0.25 + 0.75 * ramp) * (1 + rng.uniform(-0.05, 0.04))
+            series.append(round(val, 2))
+            _emit(
+                SpeedtestProgress(
+                    phase=name,
+                    mbps=val,
+                    elapsed=t,
+                    fraction=(k + 1) / steps,
+                    ping_ms=base.ping_ms,
+                    jitter_ms=base.jitter_ms,
+                    down_mbps=base.down_mbps,
+                    up_mbps=base.up_mbps,
+                    server=server,
+                )
+            )
+        tail = series[5:] or series
+        return sum(tail) / len(tail), series
+
+    try:
+        base = SpeedtestProgress(phase="download", ping_ms=result.ping_ms, jitter_ms=result.jitter_ms)
+        result.down_mbps, result.down_series = _phase("download", 612.0, 6.0, base)
+        base = SpeedtestProgress(
+            phase="upload", ping_ms=result.ping_ms, jitter_ms=result.jitter_ms, down_mbps=result.down_mbps
+        )
+        result.up_mbps, result.up_series = _phase("upload", 287.0, 5.0, base)
+    except _DemoCancel:
+        result.cancelled = True
+        return result
+    result.bytes_used = 214_000_000
+    _emit(
+        SpeedtestProgress(
+            phase="done",
+            fraction=1.0,
+            ping_ms=result.ping_ms,
+            jitter_ms=result.jitter_ms,
+            down_mbps=result.down_mbps,
+            up_mbps=result.up_mbps,
+            server=server,
+        )
+    )
+    return result
+
+
+class _DemoCancel(Exception):
+    pass
+
+
+_DEMO_HISTORY: list[dict[str, Any]] = [
+    {"timestamp": "2026-12-09T08:12:40", "interface_alias": "Ethernet", "interface_type": "Ethernet", "server": "Cloudflare · Madrid (MAD)", "down_mbps": 598.4, "up_mbps": 291.2, "ping_ms": 9.6, "jitter_ms": 1.1},
+    {"timestamp": "2026-12-10T21:40:03", "interface_alias": "Wi-Fi", "interface_type": "Wi-Fi", "server": "Cloudflare · Madrid (MAD)", "down_mbps": 312.7, "up_mbps": 176.5, "ping_ms": 14.2, "jitter_ms": 3.8},
+    {"timestamp": "2026-12-11T09:05:51", "interface_alias": "Ethernet", "interface_type": "Ethernet", "server": "Cloudflare · Madrid (MAD)", "down_mbps": 604.9, "up_mbps": 288.0, "ping_ms": 9.9, "jitter_ms": 0.9},
+    {"timestamp": "2026-12-12T22:18:27", "interface_alias": "Wi-Fi", "interface_type": "Wi-Fi", "server": "Cloudflare · Madrid (MAD)", "down_mbps": 241.3, "up_mbps": 150.8, "ping_ms": 18.7, "jitter_ms": 6.2},
+    {"timestamp": "2026-12-14T10:31:09", "interface_alias": "Ethernet", "interface_type": "Ethernet", "server": "Cloudflare · Madrid (MAD)", "down_mbps": 611.0, "up_mbps": 293.4, "ping_ms": 9.4, "jitter_ms": 1.0},
+    {"timestamp": "2026-12-15T19:47:55", "interface_alias": "Wi-Fi", "interface_type": "Wi-Fi", "server": "Cloudflare · Barcelona (BCN)", "down_mbps": 355.6, "up_mbps": 181.9, "ping_ms": 12.8, "jitter_ms": 2.7},
+    {"timestamp": "2026-12-16T08:02:14", "interface_alias": "Ethernet", "interface_type": "Ethernet", "server": "Cloudflare · Madrid (MAD)", "down_mbps": 587.2, "up_mbps": 284.6, "ping_ms": 10.1, "jitter_ms": 1.3},
+]
+
+
+def _demo_load_speedtest_history() -> list[dict[str, Any]]:
+    return [dict(e) for e in _DEMO_HISTORY]
+
+
+def _demo_save_speedtest_result(result: SpeedtestResult) -> list[dict[str, Any]]:
+    if not result.error and not result.cancelled and result.down_mbps is not None:
+        _DEMO_HISTORY.append(_speedtest.result_to_history_entry(result))
+        del _DEMO_HISTORY[:-_speedtest.HISTORY_LIMIT]
+    return _demo_load_speedtest_history()
+
+
+def _demo_clear_speedtest_history() -> None:
+    _DEMO_HISTORY.clear()
+
+
+_DEMO_NEARBY: list[tuple[str, str, int, int, str, str, bool, bool]] = [
+    # ssid, bssid, rssi, freq_mhz, auth, cipher, connected, has_profile
+    ("Casa_5G", "3C:7C:3F:A1:10:04", -43, 5500, "WPA2-Personal", "AES", True, True),
+    ("Casa_2.4G", "3C:7C:3F:A1:10:00", -47, 2437, "WPA2-Personal", "AES", False, True),
+    ("Fibra_Salon_2.4G", "D8:0D:17:4B:22:91", -58, 2462, "WPA2-Personal", "AES", False, True),
+    ("MOVISTAR_PLUS_8C21", "C4:E9:0A:7E:8C:21", -66, 2412, "WPA2-Personal", "AES", False, False),
+    ("MOVISTAR_PLUS_8C21_5G", "C4:E9:0A:7E:8C:25", -71, 5180, "WPA2-Personal", "AES", False, False),
+    ("vodafone2A9F", "E4:3E:D7:19:2A:9F", -69, 2437, "WPA2-Personal", "AES", False, False),
+    ("DIGIFIBRA-PLUS-7XQ2", "B0:4E:26:83:7F:12", -74, 2462, "WPA3-Personal", "AES", False, False),
+    ("DIGIFIBRA-PLUS-7XQ2-5G", "B0:4E:26:83:7F:16", -79, 5660, "WPA3-Personal", "AES", False, False),
+    ("Orange-A41C", "F8:08:4F:22:A4:1C", -77, 2442, "WPA2-Personal", "TKIP", False, False),
+    ("", "62:45:B1:0C:33:E0", -63, 5240, "WPA2-Personal", "AES", False, False),
+    ("Impresora_HP_Salon", "9C:B6:54:8E:01:7A", -61, 2437, "WPA2-Personal", "AES", False, False),
+    ("Vecino_6E", "A8:42:A1:9D:00:6E", -80, 6115, "WPA3-Personal", "GCMP-256", False, False),
+    ("Cafeteria_Free", "00:1D:7E:55:91:03", -84, 2412, "Abierta", "Ninguno", False, True),
+    ("LowiF2B1", "48:8D:36:F2:B1:07", -82, 2427, "WPA2-Personal", "AES", False, False),
+    ("Casa_5G", "3C:7C:3F:A1:10:14", -73, 5745, "WPA2-Personal", "AES", False, True),
+]
+
+
+def _demo_scan_nearby_wifi(
+    wait_seconds: float = 3.5,
+    stop_event: Optional[threading.Event] = None,
+) -> WifiScanResult:
+    from networkgui.wifi import freq_to_channel_band, rssi_to_quality, security_label
+
+    ev = stop_event or threading.Event()
+    ev.wait(0.3 if _demo_fast() else 1.2)
+    rng = random.Random()
+    nets: list[NearbyNetwork] = []
+    for ssid, bssid, rssi, freq, auth, cipher, connected, has_profile in _DEMO_NEARBY:
+        r = rssi + rng.randint(-2, 2)
+        channel, band = freq_to_channel_band(freq * 1000)
+        nets.append(
+            NearbyNetwork(
+                ssid=ssid,
+                bssid=bssid,
+                rssi_dbm=r,
+                quality=rssi_to_quality(r),
+                channel=channel,
+                band=band,
+                freq_mhz=freq,
+                security=security_label(auth != "Abierta", auth, cipher),
+                auth=auth,
+                cipher=cipher,
+                connected=connected,
+                has_profile=has_profile,
+                interface_name="Wi-Fi",
+            )
+        )
+    nets.sort(key=lambda n: (-n.rssi_dbm, n.ssid.lower(), n.bssid))
+    return WifiScanResult(networks=nets, interfaces=["Wi-Fi"])
+
+
+def _demo_make_troubleshoot_probes() -> Probes:
+    """Sondas simuladas: el DNS del router (192.168.x) no responde hasta aplicar el arreglo."""
+    delay = 0.12 if _demo_fast() else 0.45
+    public = {"1.1.1.1": 11.8, "1.0.0.1": 12.4, "8.8.8.8": 17.9, "8.8.4.4": 18.3, "9.9.9.9": 24.6, "149.112.112.112": 25.1}
+
+    def _ping(target: str, source_ip: str) -> tuple[bool, Optional[float], str]:
+        time.sleep(delay)
+        if target.startswith("192.168."):
+            return True, 1.6, ""
+        return True, 12.3, ""
+
+    def _dns(server: str, name: str, source_ip: Optional[str]) -> DnsQueryResult:
+        time.sleep(delay / 2)
+        if server in public:
+            return DnsQueryResult(server, name, True, ["142.250.184.4"], public[server], 0)
+        return DnsQueryResult(server, name, False, error="Sin respuesta en 2 s.")
+
+    def _resolve(name: str) -> tuple[bool, list[str], Optional[float], str]:
+        time.sleep(delay)
+        dns_ok = any(s in public for s in (_DEMO_STATE["dns_override"].get(17) or []))
+        if dns_ok:
+            return True, ["13.107.246.51"], 14.0, ""
+        return False, [], None, f"Windows no pudo resolver {name}: [Errno 11001] getaddrinfo failed"
+
+    def _web(source_ip: Optional[str]) -> WebProbeResult:
+        time.sleep(delay)
+        return WebProbeResult(True, status=200, latency_ms=38.0)
+
+    return Probes(ping=_ping, dns_query=_dns, system_resolve=_resolve, web_probe=_web)
+
+
+def _demo_change_dns(interface_index: int, alias: str, servers: list[str]) -> tuple[bool, str]:
+    if _DEMO_STATE["dns_backup"] is None:
+        prev = _DEMO_STATE["dns_override"].get(interface_index)
+        _DEMO_STATE["dns_backup"] = DnsBackup(
+            interface_index=interface_index,
+            alias=alias,
+            mode="static" if prev else "dhcp",
+            servers=list(prev or []),
+            timestamp=time.strftime("%Y-%m-%d %H:%M:%S"),
+            applied=list(servers),
+        )
+    _DEMO_STATE["dns_override"][interface_index] = list(servers)
+    return True, f"DNS de «{alias}» cambiado a {', '.join(servers)} (demo)."
+
+
+def _demo_restore_dns() -> tuple[bool, str]:
+    backup = _DEMO_STATE["dns_backup"]
+    if backup is None:
+        return False, "No hay ningún cambio de DNS que deshacer."
+    if backup.mode == "dhcp":
+        _DEMO_STATE["dns_override"].pop(backup.interface_index, None)
+    else:
+        _DEMO_STATE["dns_override"][backup.interface_index] = list(backup.servers)
+    _DEMO_STATE["dns_backup"] = None
+    return True, f"DNS de «{backup.alias}» restaurado (demo)."
+
+
+def _demo_load_dns_backup() -> Optional[DnsBackup]:
+    return _DEMO_STATE["dns_backup"]
+
+
+def _demo_flush_dns_cache() -> tuple[bool, str]:
+    return True, "Caché DNS de Windows vaciada (demo)."
+
+
+def _demo_restart_adapter(interface_index: int, alias: str = "") -> tuple[bool, str]:
+    time.sleep(0.6)
+    return True, f"Adaptador «{alias}» reiniciado (demo)."
+
+
+def _demo_reset_network_stack() -> tuple[bool, str]:
+    return True, "Pila de red restablecida (demo). En un equipo real habría que reiniciar Windows."
+
+
+_DEMO_LAN: list[tuple[str, str, str, Optional[float]]] = [
+    # ip, mac, nombre, latencia (None = solo responde por ARP)
+    ("192.168.1.1", "3C:7C:3F:A1:10:00", "router.home", 1.0),
+    ("192.168.1.10", "00:11:32:8A:4C:19", "nas-salon.home", 1.0),
+    ("192.168.1.21", "9C:B6:54:8E:01:7A", "HP-LaserJet-M234.home", 3.0),
+    ("192.168.1.34", "00:F6:20:6D:3E:88", "Pixel-8.home", 18.0),
+    ("192.168.1.35", "7A:2F:9E:41:C3:5D", "", 42.0),
+    ("192.168.1.42", "A8:23:FE:10:77:B2", "LG-webOS-TV.home", 6.0),
+    ("192.168.1.47", "D8:BB:C1:5C:02:9A", "PC-ESTUDIO.home", 1.0),
+    ("192.168.1.58", "B8:27:EB:3D:91:0C", "raspberrypi.home", 2.0),
+    ("192.168.1.66", "00:71:47:1A:8F:47", "", None),
+    ("192.168.1.71", "AC:BC:32:7E:55:20", "MacBook-Air.home", 4.0),
+    ("192.168.1.88", "68:FF:7B:09:AE:63", "", 9.0),
+    ("192.168.1.102", "FC:EC:DA:3B:6E:11", "ap-pasillo.home", 2.0),
+]
+
+
+def _demo_scan_lan(
+    source_ip: str,
+    prefix: Optional[int],
+    interface_index: int,
+    *,
+    gateway: str = "",
+    own_mac: str = "",
+    force_24: bool = False,
+    progress_cb: Optional[Callable[[int, int], None]] = None,
+    device_cb: Optional[Callable[[LanDevice], None]] = None,
+    stop_event: Optional[threading.Event] = None,
+    **_kwargs: Any,
+) -> LanScanResult:
+    ev = stop_event or threading.Event()
+    plan = _lanscan.plan_scan(source_ip, prefix, force_24=force_24)
+    if plan.too_large:
+        return LanScanResult(error=f"La subred /{prefix} es demasiado grande. Puedes escanear {plan.suggested}.")
+    if plan.network is None:
+        return LanScanResult(error=plan.error or "Subred no válida.")
+    net = plan.network
+    table = _lanscan.load_oui_table()
+    hosts = _lanscan.enumerate_hosts(net, exclude=[source_ip])
+    total = len(hosts)
+    found: list[LanDevice] = []
+    me = _lanscan.build_device(source_ip, own_mac, own_ip=source_ip, own_mac=own_mac, gateway=gateway, latency_ms=None, table=table)
+    found.append(me)
+    if device_cb:
+        device_cb(me)
+    # Reubicar los dispositivos ficticios en la subred real de la interfaz demo
+    base = int(net.network_address)
+    by_host = {base + int(ip.rsplit(".", 1)[1]): (mac, name, lat) for ip, mac, name, lat in _DEMO_LAN}
+    step_delay = 0.004 if _demo_fast() else 0.012
+    for n, ip in enumerate(hosts, start=1):
+        if ev.is_set():
+            return LanScanResult(network=str(net), devices=found, cancelled=True, scanned=n)
+        time.sleep(step_delay)
+        key = int(ipaddress.IPv4Address(ip))
+        if key in by_host:
+            mac, name, lat = by_host[key]
+            dev = _lanscan.build_device(ip, mac, own_ip=source_ip, own_mac=own_mac, gateway=gateway, latency_ms=lat, table=table)
+            dev.name = name
+            found.append(dev)
+            if device_cb:
+                device_cb(dev)
+        if progress_cb and (n % 4 == 0 or n == total):
+            progress_cb(n, total)
+    found.sort(key=lambda d: d.ip_key)
+    return LanScanResult(network=str(net), devices=found, scanned=total, duration_s=3.1)
+
+
 _REAL_PROVIDER = DataProvider(
     is_admin=real_is_admin,
     restart_as_admin=real_restart_as_admin,
@@ -716,6 +1062,19 @@ _REAL_PROVIDER = DataProvider(
     get_wifi_profile_details=real_get_wifi_profile_details,
     connect_wifi_profile=real_connect_wifi_profile,
     delete_wifi_profile=real_delete_wifi_profile,
+    run_speedtest=_speedtest.run_speedtest,
+    load_speedtest_history=_speedtest.load_history,
+    save_speedtest_result=_speedtest.append_history,
+    clear_speedtest_history=_speedtest.clear_history,
+    scan_nearby_wifi=real_scan_nearby_networks,
+    make_troubleshoot_probes=lambda: _troubleshoot.make_real_probes(real_ping_stream),
+    change_dns=_troubleshoot.change_dns_with_backup,
+    restore_dns=_troubleshoot.restore_dns_backup,
+    load_dns_backup=_troubleshoot.load_dns_backup,
+    flush_dns_cache=_troubleshoot.flush_dns_cache,
+    restart_adapter=_troubleshoot.restart_adapter,
+    reset_network_stack=_troubleshoot.reset_network_stack,
+    scan_lan=_lanscan.scan_lan,
 )
 
 _DEMO_PROVIDER = DataProvider(
@@ -742,6 +1101,19 @@ _DEMO_PROVIDER = DataProvider(
     get_wifi_profile_details=_demo_get_wifi_profile_details,
     connect_wifi_profile=_demo_connect_wifi_profile,
     delete_wifi_profile=_demo_delete_wifi_profile,
+    run_speedtest=_demo_run_speedtest,
+    load_speedtest_history=_demo_load_speedtest_history,
+    save_speedtest_result=_demo_save_speedtest_result,
+    clear_speedtest_history=_demo_clear_speedtest_history,
+    scan_nearby_wifi=_demo_scan_nearby_wifi,
+    make_troubleshoot_probes=_demo_make_troubleshoot_probes,
+    change_dns=_demo_change_dns,
+    restore_dns=_demo_restore_dns,
+    load_dns_backup=_demo_load_dns_backup,
+    flush_dns_cache=_demo_flush_dns_cache,
+    restart_adapter=_demo_restart_adapter,
+    reset_network_stack=_demo_reset_network_stack,
+    scan_lan=_demo_scan_lan,
 )
 
 

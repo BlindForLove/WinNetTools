@@ -43,10 +43,14 @@ from networkgui.routes import (
     validate_route_input,
 )
 from networkgui import updater
+from networkgui.ui_assistant import AssistantViewMixin
+from networkgui.ui_common import MONO_FONT, _badge_pill, _empty_state
+from networkgui.ui_lanscan import LanScanViewMixin
+from networkgui.ui_speedtest import SpeedtestViewMixin
+from networkgui.ui_wifiscan import WifiScanViewMixin
 from networkgui.wifi import WifiProfileDetails
 
 SEED_COLOR = "#1A73E8"
-MONO_FONT = "Consolas"
 APP_USER_MODEL_ID = "BlindForLove.NetworkGUI"
 
 
@@ -90,68 +94,7 @@ def _iface_icon(iface_type: str) -> ft.IconData:
     return ft.Icons.SETTINGS_ETHERNET
 
 
-def _badge_pill(
-    text: str,
-    bgcolor: str,
-    color: str,
-    icon: Optional[ft.IconData] = None,
-) -> ft.Container:
-    """Pequeña píldora Material 3 para etiquetas de estado o modo."""
-    items: list[ft.Control] = []
-    if icon is not None:
-        items.append(ft.Icon(icon, size=13, color=color))
-    items.append(
-        ft.Text(
-            text,
-            size=11,
-            weight=ft.FontWeight.W_600,
-            color=color,
-            no_wrap=True,
-        )
-    )
-    return ft.Container(
-        content=ft.Row(items, spacing=4, tight=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
-        bgcolor=bgcolor,
-        border_radius=ft.BorderRadius.all(8),
-        padding=ft.Padding.symmetric(horizontal=8, vertical=3),
-    )
-
-
-def _empty_state(icon: ft.IconData, title: str, subtitle: str = "") -> ft.Container:
-    """Vista de estado vacío con icono grande y texto centrado."""
-    controls: list[ft.Control] = [
-        ft.Icon(icon, size=56, color=ft.Colors.OUTLINE),
-        ft.Text(
-            title,
-            size=16,
-            weight=ft.FontWeight.W_600,
-            color=ft.Colors.ON_SURFACE,
-            text_align=ft.TextAlign.CENTER,
-        ),
-    ]
-    if subtitle:
-        controls.append(
-            ft.Text(
-                subtitle,
-                size=13,
-                color=ft.Colors.ON_SURFACE_VARIANT,
-                text_align=ft.TextAlign.CENTER,
-            )
-        )
-    return ft.Container(
-        content=ft.Column(
-            controls,
-            horizontal_alignment=ft.CrossAxisAlignment.CENTER,
-            alignment=ft.MainAxisAlignment.CENTER,
-            spacing=8,
-        ),
-        alignment=ft.Alignment.CENTER,
-        padding=ft.Padding.all(32),
-        expand=True,
-    )
-
-
-class NetworkGUIApp:
+class NetworkGUIApp(SpeedtestViewMixin, AssistantViewMixin, LanScanViewMixin, WifiScanViewMixin):
     """Controlador principal de la aplicación Material Design 3 en Flet."""
 
     def __init__(self, page: ft.Page) -> None:
@@ -179,7 +122,8 @@ class NetworkGUIApp:
             in ("1", "true", "yes", "on")
         )
 
-        # Navegación ("interfaces" | "wifi" | "profiles" | "routes" | "ports" | "diag")
+        # Navegación ("interfaces" | "assistant" | "wifi" | "profiles" | "routes" | "ports" | "diag"
+        # | "speed" | "devices")
         self._has_wifi: bool = False
         self._current_page_key: str = "interfaces"
         self._nav_keys: list[str] = ["interfaces", "profiles", "routes", "ports", "diag"]
@@ -249,6 +193,16 @@ class NetworkGUIApp:
         self._diag_active_events: set[threading.Event] = set()
         self._diag_stats: PingStats = PingStats()
         self._diag_max_console_lines: int = 500
+
+        # v1.1.0: velocidad, asistente, dispositivos y Wi-Fi cercanas
+        self._init_speed_state()
+        self._init_assistant_state()
+        self._init_lan_state()
+        self._init_wifi_scan_state()
+        try:
+            self._dns_backup = self._provider.load_dns_backup()
+        except Exception:
+            self._dns_backup = None
 
         self._configure_page()
         self._build_ui()
@@ -335,6 +289,10 @@ class NetworkGUIApp:
         if self._wifi_prefetch_task is not None:
             self._wifi_prefetch_task.cancel()
             self._wifi_prefetch_task = None
+        self._on_close_speed()
+        self._on_close_assistant()
+        self._on_close_lan()
+        self._on_close_wifi_scan()
 
     # ------------------------------------------------------------------
     # Construcción de la estructura principal
@@ -564,11 +522,14 @@ class NetworkGUIApp:
 
         # Construir las páginas
         self._interfaces_view = self._build_interfaces_view()
-        self._wifi_view = self._build_wifi_view()
+        self._wifi_view = self._wrap_wifi_view(self._build_wifi_view())
         self._profiles_view = self._build_profiles_view()
         self._routes_view = self._build_routes_view()
         self._ports_view = self._build_ports_view()
         self._diag_view = self._build_diag_view()
+        self._assistant_view = self._build_assistant_view()
+        self._speed_view = self._build_speed_view()
+        self._lan_view = self._build_lan_view()
 
         self._page_host = ft.Container(
             content=self._interfaces_view,
@@ -618,7 +579,25 @@ class NetworkGUIApp:
             expand=True,
         )
 
-        self.page.add(body)
+        # Capturas para la documentación (solo en modo demo): se envuelve todo, incluida la
+        # barra superior, en un control Screenshot que se guarda como PNG al terminar.
+        self._screenshot_ctrl: Optional[ft.Screenshot] = None
+        if self._demo_mode and os.environ.get("NETWORKGUI_DEMO_SCREENSHOT", "").strip():
+            appbar = self.page.appbar
+            self.page.appbar = None
+            self._screenshot_ctrl = ft.Screenshot(
+                content=ft.Container(
+                    bgcolor=ft.Colors.SURFACE,
+                    content=ft.Column(
+                        [ft.Container(content=appbar, height=56), body],
+                        spacing=0,
+                        expand=True,
+                    ),
+                )
+            )
+            self.page.add(ft.Container(content=self._screenshot_ctrl, expand=True))
+        else:
+            self.page.add(body)
 
     def _build_nav_destinations(self) -> list[ft.NavigationRailDestination]:
         dests = [
@@ -629,6 +608,14 @@ class NetworkGUIApp:
             ),
         ]
         self._nav_keys = ["interfaces"]
+        dests.append(
+            ft.NavigationRailDestination(
+                icon=ft.Icons.HEALTH_AND_SAFETY_OUTLINED,
+                selected_icon=ft.Icons.HEALTH_AND_SAFETY,
+                label="Asistente",
+            )
+        )
+        self._nav_keys.append("assistant")
         if self._has_wifi:
             dests.append(
                 ft.NavigationRailDestination(
@@ -670,6 +657,22 @@ class NetworkGUIApp:
             )
         )
         self._nav_keys.append("diag")
+        dests.append(
+            ft.NavigationRailDestination(
+                icon=ft.Icons.SPEED_OUTLINED,
+                selected_icon=ft.Icons.SPEED,
+                label="Velocidad",
+            )
+        )
+        self._nav_keys.append("speed")
+        dests.append(
+            ft.NavigationRailDestination(
+                icon=ft.Icons.DEVICES_OUTLINED,
+                selected_icon=ft.Icons.DEVICES,
+                label="Dispositivos",
+            )
+        )
+        self._nav_keys.append("devices")
         return dests
 
     def _sync_navigation_rail(self) -> None:
@@ -700,6 +703,20 @@ class NetworkGUIApp:
             self._sync_diag_interfaces()
             self._page_host.content = self._diag_view
             self.page.floating_action_button = None
+        elif self._current_page_key == "assistant":
+            self._sync_assistant_interfaces()
+            self._render_assist_verdict()
+            self._page_host.content = self._assistant_view
+            self.page.floating_action_button = None
+        elif self._current_page_key == "speed":
+            self._sync_speed_interfaces()
+            self._page_host.content = self._speed_view
+            self.page.floating_action_button = None
+        elif self._current_page_key == "devices":
+            self._sync_lan_interfaces()
+            self._render_lan_table()
+            self._page_host.content = self._lan_view
+            self.page.floating_action_button = None
         else:
             self._page_host.content = self._interfaces_view
             self.page.floating_action_button = None
@@ -711,8 +728,14 @@ class NetworkGUIApp:
         self._nav_rail.selected_index = self._nav_keys.index(key)
         self._apply_current_page()
         self.page.update()
-        if key == "wifi" and not self._wifi_loaded_once:
+        if key == "wifi" and self._wifi_segment == "nearby" and not self._wifi_scan_loaded_once:
+            self.page.run_task(self.refresh_wifi_scan)
+        elif key == "wifi" and not self._wifi_loaded_once:
             self.page.run_task(self.refresh_wifi_profiles)
+        elif key == "speed" and not self._speed_history_loaded:
+            self.page.run_task(self.load_speed_history)
+        elif key == "assistant" and not self._routes_loaded_once:
+            self.page.run_task(self.refresh_routes, True)
         elif key == "routes" and not self._routes_loaded_once:
             self.page.run_task(self.refresh_routes)
         elif key == "ports":
@@ -1257,8 +1280,25 @@ class NetworkGUIApp:
             else "Rutas de esta interfaz"
         )
         can_ping_here = iface.status == "Up" and bool(iface.ipv4)
+        undo_dns_controls: list[ft.Control] = []
+        backup = self._dns_backup
+        if backup is not None and backup.interface_index == iface.interface_index:
+            undo_dns_controls.append(
+                ft.OutlinedButton(
+                    "Deshacer cambio de DNS",
+                    icon=ft.Icons.UNDO,
+                    disabled=(not self._is_admin) or self._busy_ops > 0,
+                    tooltip=(
+                        "Vuelve a la configuración DNS anterior al cambio del asistente"
+                        if self._is_admin
+                        else "Se requieren permisos de administrador"
+                    ),
+                    on_click=lambda _e: self._on_restore_dns_clicked(),
+                )
+            )
         quick_actions_row = ft.Row(
             controls=[
+                *undo_dns_controls,
                 ft.TextButton(
                     routes_label,
                     icon=ft.Icons.ALT_ROUTE,
@@ -2436,8 +2476,13 @@ class NetworkGUIApp:
                 continue
             self._wifi_details_cache[name] = self._strip_wifi_password(details)
             if not self._closed and self._current_page_key == "wifi":
-                if self._style_wifi_card(name):
-                    self._wifi_card_refs[name]["card"].update()
+                # Con la vista «Cercanas» visible las tarjetas no están montadas: se
+                # actualizan los datos y se pintarán al volver a «Guardadas».
+                if self._style_wifi_card(name) and self._wifi_segment == "saved":
+                    try:
+                        self._wifi_card_refs[name]["card"].update()
+                    except RuntimeError:
+                        pass
 
     def _on_connect_wifi_clicked(
         self, name: str, interface_guid: Optional[str] = None
@@ -5274,6 +5319,12 @@ class NetworkGUIApp:
                             self._render_ports_view()
                         elif self._current_page_key == "diag":
                             self._sync_diag_interfaces()
+                        elif self._current_page_key == "assistant":
+                            self._sync_assistant_interfaces()
+                        elif self._current_page_key == "speed":
+                            self._sync_speed_interfaces()
+                        elif self._current_page_key == "devices":
+                            self._sync_lan_interfaces()
                 except Exception as exc:
                     err_msg = f"Error al actualizar interfaces: {exc}"
                 finally:
@@ -5411,8 +5462,21 @@ class NetworkGUIApp:
                 ):
                     break
                 if self._current_page_key == "wifi" and self._has_wifi:
-                    if not self._wifi_refresh_in_flight:
+                    if self._wifi_segment == "nearby":
+                        # Re-escaneo cada 10 s como mucho mientras la vista está visible
+                        if self._wifi_scan_due():
+                            await self.refresh_wifi_scan(auto=True)
+                    elif not self._wifi_refresh_in_flight:
                         await self.refresh_wifi_profiles(auto_refresh=True)
+                elif self._current_page_key in ("speed", "assistant", "devices"):
+                    busy_here = (
+                        self._speed_running
+                        or self._assist_running
+                        or self._assist_fix_in_flight
+                        or self._lan_running
+                    )
+                    if not busy_here and not self._refresh_in_flight:
+                        await self.refresh_interfaces(prefill_form=False)
                 elif self._current_page_key == "routes":
                     if not self._routes_refresh_in_flight:
                         await self.refresh_routes(silent=True)
@@ -5428,7 +5492,9 @@ class NetworkGUIApp:
             return
 
     def _on_manual_refresh(self, _e: ft.ControlEvent) -> None:
-        if self._current_page_key == "wifi" and self._has_wifi:
+        if self._current_page_key == "wifi" and self._has_wifi and self._wifi_segment == "nearby":
+            self.page.run_task(self.refresh_wifi_scan)
+        elif self._current_page_key == "wifi" and self._has_wifi:
             self.page.run_task(self.refresh_wifi_profiles, False)
         elif self._current_page_key == "routes":
             self.page.run_task(self.refresh_routes, False)
@@ -5473,6 +5539,8 @@ class NetworkGUIApp:
 
         self._update_form_state()
         self._update_wifi_action_buttons()
+        if self._current_page_key == "assistant":
+            self._update_assist_controls()
         self._add_route_fab.disabled = (not self._is_admin) or (self._busy_ops > 0)
         if self._current_page_key == "profiles":
             self._render_profiles_page()
@@ -5634,8 +5702,9 @@ class NetworkGUIApp:
                 content=ft.Column(
                     controls=[
                         ft.Text(
-                            "Panel de red para Windows: IP estática/DHCP, Wi-Fi guardadas, "
-                            "rutas, puertos abiertos y diagnóstico.",
+                            "Panel de red para Windows: IP estática/DHCP, Wi-Fi guardadas y cercanas, "
+                            "rutas, puertos abiertos, diagnóstico, asistente de conexión, prueba de "
+                            "velocidad y dispositivos de la red local.",
                             size=13,
                         ),
                         ft.Text(
@@ -5782,12 +5851,50 @@ async def _apply_demo_startup_state(app: NetworkGUIApp) -> None:
         "puertos": "ports",
         "diag": "diag",
         "diagnostico": "diag",
+        "asistente": "assistant",
+        "assistant": "assistant",
+        "velocidad": "speed",
+        "speed": "speed",
+        "wifi-cercanas": "wifi",
+        "dispositivos": "devices",
+        "devices": "devices",
     }
     target_key = aliases.get(page_key, "")
     if target_key and target_key in app._nav_keys:
         app._switch_to_page(target_key)
-        if target_key == "wifi":
+        if target_key == "wifi" and page_key == "wifi-cercanas":
+            app._set_wifi_segment("nearby")
+            await asyncio.sleep(0.1)
+            while app._wifi_scan_in_flight:
+                await asyncio.sleep(0.1)
+            if not app._wifi_scan_loaded_once:
+                await app.refresh_wifi_scan()
+        elif target_key == "wifi":
             await app.refresh_wifi_profiles()
+        elif target_key == "assistant":
+            demo_iface = os.environ.get("NETWORKGUI_DEMO_IFACE", "Wi-Fi")
+            if any(i.alias == demo_iface for i in app._all_interfaces):
+                app._assist_selected_alias = demo_iface
+                app._assist_user_picked = True
+                app._sync_assistant_interfaces()
+                app.page.update()
+            await app._run_assistant_task(app._assist_selected_alias or "")
+        elif target_key == "speed":
+            await app.load_speed_history()
+            demo_iface = os.environ.get("NETWORKGUI_DEMO_IFACE", "Ethernet")
+            iface = next((i for i in app._all_interfaces if i.alias == demo_iface and i.ipv4), None)
+            if iface is not None:
+                app._speed_selected_key = iface.alias
+                app._sync_speed_interfaces()
+                app._speed_running = True
+                await app._run_speedtest_task(iface, threading.Event())
+        elif target_key == "devices":
+            demo_iface = os.environ.get("NETWORKGUI_DEMO_IFACE", "Wi-Fi")
+            if any(i.alias == demo_iface for i in app._all_interfaces):
+                app._lan_selected_alias = demo_iface
+                app._sync_lan_interfaces()
+            app._lan_running = True
+            await app._run_lan_scan_task(app._lan_selected_alias or "", app._lan_stop_event)
         elif target_key == "routes":
             await app.refresh_routes()
         elif target_key == "ports":
@@ -5817,12 +5924,30 @@ async def _apply_demo_startup_state(app: NetworkGUIApp) -> None:
                     )
 
 
+async def _save_demo_screenshot(app: NetworkGUIApp) -> None:
+    """Guarda la captura de NETWORKGUI_DEMO_SCREENSHOT (modo demo) y cierra la ventana."""
+    target = os.environ.get("NETWORKGUI_DEMO_SCREENSHOT", "").strip()
+    if not target or app._screenshot_ctrl is None:
+        return
+    try:
+        delay = float(os.environ.get("NETWORKGUI_DEMO_SCREENSHOT_DELAY", "1.5"))
+    except ValueError:
+        delay = 1.5
+    await asyncio.sleep(max(0.2, delay))
+    data = await app._screenshot_ctrl.capture(pixel_ratio=1.0)
+    with open(target, "wb") as fh:
+        fh.write(data)
+    app._on_page_close()
+    await app.page.window.close()
+
+
 async def _flet_main(page: ft.Page) -> None:
     app = NetworkGUIApp(page)
     await app.refresh_interfaces(prefill_form=True)
     if app._demo_mode:
         await app.refresh_routes(silent=True)
         await _apply_demo_startup_state(app)
+        await _save_demo_screenshot(app)
     else:
         # Precarga silenciosa de rutas para mostrar el contador en la ficha de interfaz
         page.run_task(app.refresh_routes, True)

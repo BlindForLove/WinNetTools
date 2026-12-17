@@ -96,6 +96,11 @@ if (-not (Test-Path $IconPath) -or -not (Test-Path $IconPngPath)) {
     Write-Host "[3/4] Iconos assets\icon.ico y assets\icon.png ya presentes." -ForegroundColor Cyan
 }
 
+$OuiPath = Join-Path $RepoRoot "src\networkgui\data\oui.tsv.gz"
+if (-not (Test-Path $OuiPath)) {
+    throw "Falta src\networkgui\data\oui.tsv.gz (fabricantes por MAC). Genéralo con: .\.venv\Scripts\python.exe tools\update_oui.py"
+}
+
 Write-Host "[4/4] Compilando dist\NetworkGUI.exe con flet pack (un solo archivo, UAC admin, cliente offline incluido)..." -ForegroundColor Cyan
 $env:PYTHONPATH = Join-Path $RepoRoot "src"
 $AppVersion = (& $VenvPython -c "import sys; sys.path.insert(0, 'src'); import networkgui; print(networkgui.__version__)").Trim()
@@ -109,6 +114,7 @@ Write-Host "      Versión: $AppVersion" -ForegroundColor Cyan
     --uac-admin `
     --add-data "assets\icon.ico;assets" `
     --add-data "assets\icon.png;assets" `
+    --add-data "src\networkgui\data\oui.tsv.gz;networkgui\data" `
     --product-name "NetworkGUI" `
     --file-description "Panel de interfaces de red para Windows" `
     --product-version $AppVersion `

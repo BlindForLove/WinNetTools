@@ -15,12 +15,13 @@ import os
 import re
 import subprocess
 import sys
+import time
 import unicodedata
 import uuid
 import xml.etree.ElementTree as ET
 from ctypes import wintypes
 from dataclasses import dataclass
-from typing import Iterator, Optional
+from typing import Any, Iterator, Optional
 
 from networkgui.syspaths import netsh_exe, safe_subprocess_cwd, system32_path
 
@@ -1223,3 +1224,555 @@ def parse_profile_details_output(
         password=password,
         connected=connected,
     )
+
+
+# ----------------------------------------------------------------------
+# Escáner de redes cercanas (WlanScan + WlanGetNetworkBssList + WlanGetAvailableNetworkList)
+# ----------------------------------------------------------------------
+WLAN_AVAILABLE_NETWORK_CONNECTED = 0x00000001
+WLAN_AVAILABLE_NETWORK_HAS_PROFILE = 0x00000002
+
+
+class WLAN_RATE_SET(ctypes.Structure):
+    _fields_ = [
+        ("uRateSetLength", wintypes.ULONG),
+        ("usRateSet", wintypes.USHORT * 126),
+    ]
+
+
+class WLAN_BSS_ENTRY(ctypes.Structure):
+    """wlanapi.h: sizeof == 360 en x86 y x64 (alineación natural, ULONGLONG a 8)."""
+
+    _fields_ = [
+        ("dot11Ssid", DOT11_SSID),
+        ("uPhyId", wintypes.ULONG),
+        ("dot11Bssid", ctypes.c_ubyte * 6),
+        ("dot11BssType", wintypes.DWORD),
+        ("dot11BssPhyType", wintypes.DWORD),
+        ("lRssi", wintypes.LONG),
+        ("uLinkQuality", wintypes.ULONG),
+        ("bInRegDomain", ctypes.c_ubyte),
+        ("usBeaconPeriod", wintypes.USHORT),
+        ("ullTimestamp", ctypes.c_ulonglong),
+        ("ullHostTimestamp", ctypes.c_ulonglong),
+        ("usCapabilityInformation", wintypes.USHORT),
+        ("ulChCenterFrequency", wintypes.ULONG),
+        ("wlanRateSet", WLAN_RATE_SET),
+        ("ulIeOffset", wintypes.ULONG),
+        ("ulIeSize", wintypes.ULONG),
+    ]
+
+
+class WLAN_BSS_LIST_HEADER(ctypes.Structure):
+    _fields_ = [
+        ("dwTotalSize", wintypes.DWORD),
+        ("dwNumberOfItems", wintypes.DWORD),
+    ]
+
+
+class WLAN_AVAILABLE_NETWORK(ctypes.Structure):
+    """wlanapi.h: sizeof == 628."""
+
+    _fields_ = [
+        ("strProfileName", wintypes.WCHAR * 256),
+        ("dot11Ssid", DOT11_SSID),
+        ("dot11BssType", wintypes.DWORD),
+        ("uNumberOfBssids", wintypes.ULONG),
+        ("bNetworkConnectable", wintypes.BOOL),
+        ("wlanNotConnectableReason", wintypes.DWORD),
+        ("uNumberOfPhyTypes", wintypes.ULONG),
+        ("dot11PhyTypes", wintypes.DWORD * 8),
+        ("bMorePhyTypes", wintypes.BOOL),
+        ("wlanSignalQuality", wintypes.ULONG),
+        ("bSecurityEnabled", wintypes.BOOL),
+        ("dot11DefaultAuthAlgorithm", wintypes.DWORD),
+        ("dot11DefaultCipherAlgorithm", wintypes.DWORD),
+        ("dwFlags", wintypes.DWORD),
+        ("dwReserved", wintypes.DWORD),
+    ]
+
+
+# Cabecera común de WLAN_BSS_LIST / WLAN_AVAILABLE_NETWORK_LIST: dos DWORD (8 bytes) antes del array
+_LIST_HEADER_SIZE = 8
+
+_DOT11_AUTH_LABELS = {
+    1: "Abierta",
+    2: "WEP compartida",
+    3: "WPA-Enterprise",
+    4: "WPA-Personal",
+    5: "WPA (ninguno)",
+    6: "WPA2-Enterprise",
+    7: "WPA2-Personal",
+    8: "WPA3-Enterprise 192",
+    9: "WPA3-Personal",
+    10: "OWE",
+    11: "WPA3-Enterprise",
+}
+
+_DOT11_CIPHER_LABELS = {
+    0x00: "Ninguno",
+    0x01: "WEP-40",
+    0x02: "TKIP",
+    0x04: "AES",
+    0x05: "WEP-104",
+    0x06: "BIP",
+    0x08: "GCMP",
+    0x09: "GCMP-256",
+    0x0A: "CCMP-256",
+    0x100: "Grupo WPA",
+    0x101: "WEP",
+}
+
+
+@dataclass
+class BssEntry:
+    """Punto de acceso (BSSID) visto en el último escaneo."""
+
+    ssid: str
+    bssid: str
+    rssi_dbm: int
+    link_quality: int
+    freq_mhz: int
+    channel: Optional[int]
+    band: str
+
+
+@dataclass
+class AvailableNetwork:
+    """Red (SSID) disponible según WlanGetAvailableNetworkList."""
+
+    ssid: str
+    profile_name: str
+    security_enabled: bool
+    auth: str
+    cipher: str
+    signal_quality: int
+    connected: bool
+    has_profile: bool
+
+
+@dataclass
+class NearbyNetwork:
+    """Fila del escáner: un BSSID con los datos de seguridad de su SSID."""
+
+    ssid: str
+    bssid: str
+    rssi_dbm: int
+    quality: int
+    channel: Optional[int]
+    band: str
+    freq_mhz: int
+    security: str
+    auth: str = ""
+    cipher: str = ""
+    connected: bool = False
+    has_profile: bool = False
+    interface_name: str = ""
+
+    @property
+    def hidden(self) -> bool:
+        return not self.ssid
+
+
+@dataclass
+class WifiScanResult:
+    networks: list[NearbyNetwork]
+    error: Optional[str] = None
+    no_adapter: bool = False
+    interfaces: list[str] = None  # type: ignore[assignment]
+
+    def __post_init__(self) -> None:
+        if self.interfaces is None:
+            self.interfaces = []
+
+
+def freq_to_channel_band(freq_khz: int) -> tuple[Optional[int], str]:
+    """Convierte ulChCenterFrequency (kHz) en (canal, banda '2.4 GHz' | '5 GHz' | '6 GHz')."""
+    try:
+        mhz = int(round(int(freq_khz) / 1000))
+    except (TypeError, ValueError):
+        return None, ""
+    if mhz == 2484:
+        return 14, "2.4 GHz"
+    if 2412 <= mhz <= 2472:
+        return (mhz - 2407) // 5, "2.4 GHz"
+    if mhz == 5935:
+        return 2, "6 GHz"
+    if 5955 <= mhz <= 7115:
+        return (mhz - 5950) // 5, "6 GHz"
+    if 5150 <= mhz <= 5925:
+        return (mhz - 5000) // 5, "5 GHz"
+    if 4900 <= mhz < 5150:
+        return (mhz - 4000) // 5, "5 GHz"
+    return None, ""
+
+
+def rssi_to_quality(rssi_dbm: int) -> int:
+    """Aproximación estándar de Windows: -100 dBm → 0 %, -50 dBm → 100 %."""
+    if rssi_dbm <= -100:
+        return 0
+    if rssi_dbm >= -50:
+        return 100
+    return int(2 * (rssi_dbm + 100))
+
+
+def format_bssid(raw: bytes) -> str:
+    return ":".join(f"{b:02X}" for b in raw[:6])
+
+
+def _ssid_from_struct(ssid_struct: DOT11_SSID) -> str:
+    n = min(int(ssid_struct.uSSIDLength), DOT11_SSID_MAX_LENGTH)
+    raw = bytes(ssid_struct.ucSSID[:n])
+    # SSID oculto: longitud 0 o todo ceros
+    if not raw or all(b == 0 for b in raw):
+        return ""
+    return _decode_ssid_bytes(raw)
+
+
+def security_label(security_enabled: bool, auth: str, cipher: str) -> str:
+    if not security_enabled and auth in ("", "Abierta"):
+        return "Abierta"
+    if auth and cipher and cipher not in ("Ninguno",):
+        return f"{auth} · {cipher}"
+    return auth or "Protegida"
+
+
+def parse_bss_list_buffer(buf: bytes) -> list[BssEntry]:
+    """Parsea una copia en bytes de WLAN_BSS_LIST (cabecera + n × WLAN_BSS_ENTRY)."""
+    if len(buf) < _LIST_HEADER_SIZE:
+        return []
+    header = WLAN_BSS_LIST_HEADER.from_buffer_copy(buf[:_LIST_HEADER_SIZE])
+    count = int(header.dwNumberOfItems)
+    entry_size = ctypes.sizeof(WLAN_BSS_ENTRY)
+    out: list[BssEntry] = []
+    for i in range(count):
+        start = _LIST_HEADER_SIZE + i * entry_size
+        end = start + entry_size
+        if end > len(buf):
+            break
+        e = WLAN_BSS_ENTRY.from_buffer_copy(buf[start:end])
+        channel, band = freq_to_channel_band(int(e.ulChCenterFrequency))
+        out.append(
+            BssEntry(
+                ssid=_ssid_from_struct(e.dot11Ssid),
+                bssid=format_bssid(bytes(e.dot11Bssid)),
+                rssi_dbm=int(e.lRssi),
+                link_quality=int(e.uLinkQuality),
+                freq_mhz=int(round(int(e.ulChCenterFrequency) / 1000)),
+                channel=channel,
+                band=band,
+            )
+        )
+    return out
+
+
+def parse_available_network_buffer(buf: bytes) -> list[AvailableNetwork]:
+    """Parsea una copia en bytes de WLAN_AVAILABLE_NETWORK_LIST (cabecera + n × 628 bytes)."""
+    if len(buf) < _LIST_HEADER_SIZE:
+        return []
+    count = int.from_bytes(buf[0:4], "little")
+    entry_size = ctypes.sizeof(WLAN_AVAILABLE_NETWORK)
+    out: list[AvailableNetwork] = []
+    for i in range(count):
+        start = _LIST_HEADER_SIZE + i * entry_size
+        end = start + entry_size
+        if end > len(buf):
+            break
+        n = WLAN_AVAILABLE_NETWORK.from_buffer_copy(buf[start:end])
+        flags = int(n.dwFlags)
+        auth = _DOT11_AUTH_LABELS.get(int(n.dot11DefaultAuthAlgorithm), "Desconocida")
+        cipher = _DOT11_CIPHER_LABELS.get(int(n.dot11DefaultCipherAlgorithm), "Desconocido")
+        out.append(
+            AvailableNetwork(
+                ssid=_ssid_from_struct(n.dot11Ssid),
+                profile_name=n.strProfileName or "",
+                security_enabled=bool(n.bSecurityEnabled),
+                auth=auth,
+                cipher=cipher,
+                signal_quality=int(n.wlanSignalQuality),
+                connected=bool(flags & WLAN_AVAILABLE_NETWORK_CONNECTED),
+                has_profile=bool(flags & WLAN_AVAILABLE_NETWORK_HAS_PROFILE),
+            )
+        )
+    return out
+
+
+def merge_scan_results(
+    bss_entries: list[BssEntry],
+    available: list[AvailableNetwork],
+    *,
+    connected_bssid: Optional[str] = None,
+    interface_name: str = "",
+) -> list[NearbyNetwork]:
+    """Une BSSIDs y redes disponibles por SSID (una fila por BSSID, sin duplicados)."""
+    by_ssid: dict[str, dict[str, Any]] = {}
+    for net in available:
+        info = by_ssid.setdefault(
+            net.ssid,
+            {
+                "security_enabled": net.security_enabled,
+                "auth": net.auth,
+                "cipher": net.cipher,
+                "connected": False,
+                "has_profile": False,
+            },
+        )
+        info["connected"] = info["connected"] or net.connected
+        info["has_profile"] = info["has_profile"] or net.has_profile
+        # Preferir la entrada con datos de seguridad más completos
+        if info["auth"] in ("", "Desconocida") and net.auth:
+            info.update(security_enabled=net.security_enabled, auth=net.auth, cipher=net.cipher)
+
+    conn_bssid = (connected_bssid or "").upper()
+    merged: dict[str, NearbyNetwork] = {}
+    for bss in bss_entries:
+        key = bss.bssid.upper()
+        info = by_ssid.get(bss.ssid, {})
+        auth = str(info.get("auth", ""))
+        cipher = str(info.get("cipher", ""))
+        sec_enabled = bool(info.get("security_enabled", True))
+        if conn_bssid:
+            is_connected = key == conn_bssid
+        else:
+            is_connected = bool(info.get("connected", False))
+        row = NearbyNetwork(
+            ssid=bss.ssid,
+            bssid=key,
+            rssi_dbm=bss.rssi_dbm,
+            quality=bss.link_quality if bss.link_quality else rssi_to_quality(bss.rssi_dbm),
+            channel=bss.channel,
+            band=bss.band,
+            freq_mhz=bss.freq_mhz,
+            security=security_label(sec_enabled, auth, cipher) if info else "Desconocida",
+            auth=auth,
+            cipher=cipher,
+            connected=is_connected,
+            has_profile=bool(info.get("has_profile", False)),
+            interface_name=interface_name,
+        )
+        prev = merged.get(key)
+        if prev is None or row.rssi_dbm > prev.rssi_dbm:
+            merged[key] = row
+    return sorted(merged.values(), key=lambda n: (-n.rssi_dbm, n.ssid.lower(), n.bssid))
+
+
+def channel_usage(networks: list[NearbyNetwork], band: str) -> dict[int, tuple[int, int]]:
+    """Por canal de una banda: (número de redes, señal más fuerte en dBm)."""
+    usage: dict[int, tuple[int, int]] = {}
+    for n in networks:
+        if n.band != band or n.channel is None:
+            continue
+        count, best = usage.get(n.channel, (0, -200))
+        usage[n.channel] = (count + 1, max(best, n.rssi_dbm))
+    return usage
+
+
+def least_congested_24ghz(networks: list[NearbyNetwork]) -> Optional[int]:
+    """
+    Recomienda 1, 6 u 11 en 2.4 GHz. Cada red penaliza los canales que solapa (±4) con un
+    peso según su señal (más fuerte = más interferencia). Devuelve None si no hay datos.
+    """
+    nets = [n for n in networks if n.band == "2.4 GHz" and n.channel is not None]
+    if not nets:
+        return None
+    scores: dict[int, float] = {}
+    for cand in (1, 6, 11):
+        score = 0.0
+        for n in nets:
+            dist = abs(int(n.channel) - cand)  # type: ignore[arg-type]
+            if dist <= 4:
+                strength = max(1.0, float(n.rssi_dbm) + 100.0)
+                score += strength * (5 - dist) / 5.0
+        scores[cand] = score
+    return min(scores, key=lambda c: (scores[c], c))
+
+
+def _setup_scan_functions(dll: ctypes.WinDLL) -> None:
+    if getattr(dll, "_networkgui_scan_ready", False):
+        return
+    dll.WlanScan.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(GUID),
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+    ]
+    dll.WlanScan.restype = wintypes.DWORD
+    dll.WlanGetNetworkBssList.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(GUID),
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.BOOL,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    dll.WlanGetNetworkBssList.restype = wintypes.DWORD
+    dll.WlanGetAvailableNetworkList.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(GUID),
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    dll.WlanGetAvailableNetworkList.restype = wintypes.DWORD
+    dll._networkgui_scan_ready = True
+
+
+def map_scan_error(code: int) -> str:
+    if int(code) == ERROR_ACCESS_DENIED:
+        return (
+            "Windows no permite leer las redes cercanas. Activa la ubicación en "
+            "Configuración > Privacidad y seguridad > Ubicación y permite que las "
+            "aplicaciones de escritorio accedan a ella."
+        )
+    return map_wlan_error(code)
+
+
+def _current_bssid(dll: ctypes.WinDLL, handle: wintypes.HANDLE, guid: GUID) -> Optional[str]:
+    data_size = wintypes.DWORD(0)
+    p_data = ctypes.c_void_p()
+    opcode_val_type = wintypes.DWORD(0)
+    rc = int(
+        dll.WlanQueryInterface(
+            handle,
+            ctypes.byref(guid),
+            WLAN_INTF_OPCODE_CURRENT_CONNECTION,
+            None,
+            ctypes.byref(data_size),
+            ctypes.byref(p_data),
+            ctypes.byref(opcode_val_type),
+        )
+    )
+    if rc != ERROR_SUCCESS or not p_data.value:
+        return None
+    try:
+        attrs = WLAN_CONNECTION_ATTRIBUTES.from_address(p_data.value)
+        if int(attrs.isState) != WLAN_INTERFACE_STATE_CONNECTED:
+            return None
+        return format_bssid(bytes(attrs.wlanAssociationAttributes.dot11Bssid))
+    finally:
+        dll.WlanFreeMemory(p_data)
+
+
+def scan_nearby_networks(
+    wait_seconds: float = 3.5,
+    stop_event: Optional[Any] = None,
+) -> WifiScanResult:
+    """
+    Lanza WlanScan en cada interfaz Wi-Fi, espera unos segundos y devuelve las redes
+    cercanas (una fila por BSSID). Nunca solicita ni devuelve claves.
+    """
+    try:
+        with _open_wlan_handle() as (dll, handle):
+            _setup_scan_functions(dll)
+            ifaces = _enum_wlan_interfaces(dll, handle)
+            if not ifaces:
+                return WifiScanResult(
+                    networks=[],
+                    error="Este equipo no tiene ningún adaptador Wi-Fi.",
+                    no_adapter=True,
+                )
+            scan_errors: list[str] = []
+            for guid, _g_str, alias, _state in ifaces:
+                rc = int(dll.WlanScan(handle, ctypes.byref(guid), None, None, None))
+                if rc != ERROR_SUCCESS:
+                    scan_errors.append(f"{alias}: {map_scan_error(rc)}")
+
+            # Windows tarda ~2-4 s en completar el escaneo; se espera de forma cancelable
+            deadline = wait_seconds
+            step = 0.1
+            waited = 0.0
+            while waited < deadline:
+                if stop_event is not None and stop_event.is_set():
+                    break
+                time.sleep(step)
+                waited += step
+
+            networks: list[NearbyNetwork] = []
+            errors: list[str] = []
+            for guid, _g_str, alias, _state in ifaces:
+                bss_ptr = ctypes.c_void_p()
+                rc = int(
+                    dll.WlanGetNetworkBssList(
+                        handle,
+                        ctypes.byref(guid),
+                        None,
+                        DOT11_BSS_TYPE_ANY,
+                        False,
+                        None,
+                        ctypes.byref(bss_ptr),
+                    )
+                )
+                if rc != ERROR_SUCCESS:
+                    errors.append(map_scan_error(rc))
+                    continue
+                try:
+                    if not bss_ptr.value:
+                        bss_entries: list[BssEntry] = []
+                    else:
+                        hdr = WLAN_BSS_LIST_HEADER.from_address(bss_ptr.value)
+                        total = int(hdr.dwTotalSize)
+                        min_size = _LIST_HEADER_SIZE + int(hdr.dwNumberOfItems) * ctypes.sizeof(
+                            WLAN_BSS_ENTRY
+                        )
+                        size = max(total, min_size)
+                        bss_entries = parse_bss_list_buffer(ctypes.string_at(bss_ptr.value, size))
+                finally:
+                    if bss_ptr.value:
+                        dll.WlanFreeMemory(bss_ptr)
+
+                avail_ptr = ctypes.c_void_p()
+                rc = int(
+                    dll.WlanGetAvailableNetworkList(
+                        handle, ctypes.byref(guid), 0, None, ctypes.byref(avail_ptr)
+                    )
+                )
+                available: list[AvailableNetwork] = []
+                try:
+                    if rc == ERROR_SUCCESS and avail_ptr.value:
+                        count = int(ctypes.c_uint32.from_address(avail_ptr.value).value)
+                        size = _LIST_HEADER_SIZE + count * ctypes.sizeof(WLAN_AVAILABLE_NETWORK)
+                        available = parse_available_network_buffer(
+                            ctypes.string_at(avail_ptr.value, size)
+                        )
+                    elif rc != ERROR_SUCCESS:
+                        errors.append(map_scan_error(rc))
+                finally:
+                    if avail_ptr.value:
+                        dll.WlanFreeMemory(avail_ptr)
+
+                networks.extend(
+                    merge_scan_results(
+                        bss_entries,
+                        available,
+                        connected_bssid=_current_bssid(dll, handle, guid),
+                        interface_name=alias,
+                    )
+                )
+
+            networks.sort(key=lambda n: (-n.rssi_dbm, n.ssid.lower(), n.bssid))
+            err = None
+            if not networks and (errors or scan_errors):
+                err = (errors or scan_errors)[0]
+            return WifiScanResult(
+                networks=networks,
+                error=err,
+                interfaces=[alias for _g, _s, alias, _st in ifaces],
+            )
+    except _WlanApiError as exc:
+        if exc.code == ERROR_SERVICE_NOT_ACTIVE:
+            return WifiScanResult(
+                networks=[],
+                error="Este equipo no tiene ningún adaptador Wi-Fi (el servicio WLAN AutoConfig no está activo).",
+                no_adapter=True,
+            )
+        return WifiScanResult(networks=[], error=str(exc))
+    except OSError as exc:
+        return WifiScanResult(
+            networks=[],
+            error=f"No se pudo cargar la API Wi-Fi de Windows: {exc}",
+            no_adapter=True,
+        )
+    except Exception as exc:
+        return WifiScanResult(networks=[], error=f"No se pudo escanear redes Wi-Fi: {exc}")
