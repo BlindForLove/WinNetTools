@@ -185,6 +185,7 @@ class NetworkGUIApp:
         self._wifi_connected_ssids: set[str] = set()
         self._wifi_details_cache: dict[str, WifiProfileDetails] = {}
         self._selected_wifi_name: Optional[str] = None
+        self._wifi_card_refs: dict[str, dict[str, ft.Control]] = {}
         self._selected_wifi_details: Optional[WifiProfileDetails] = None
         self._wifi_loaded_once: bool = False
         self._wifi_search_query: str = ""
@@ -1818,18 +1819,56 @@ class NetworkGUIApp:
             ),
         )
 
-        if not is_selected:
-            def _on_hover(e: ft.ControlEvent, container: ft.Container = card) -> None:
-                container.bgcolor = (
-                    ft.Colors.SURFACE_CONTAINER_HIGH
-                    if e.data == "true" or e.data is True
-                    else ft.Colors.SURFACE_CONTAINER_LOW
-                )
-                container.update()
+        def _on_hover(e: ft.ControlEvent, container: ft.Container = card, n: str = name) -> None:
+            if n == self._selected_wifi_name:
+                return
+            container.bgcolor = (
+                ft.Colors.SURFACE_CONTAINER_HIGH
+                if e.data == "true" or e.data is True
+                else ft.Colors.SURFACE_CONTAINER_LOW
+            )
+            container.update()
 
-            card.on_hover = _on_hover
-
+        card.on_hover = _on_hover
+        # Referencias para actualizar la tarjeta en sitio (sin reconstruir la lista,
+        # lo que reiniciaba el scroll y dejaba la selección fuera de la vista).
+        row = card.content
+        icon_box = row.controls[0]
+        text_col = row.controls[1]
+        self._wifi_card_refs[name] = {
+            "card": card,
+            "icon_box": icon_box,
+            "icon": icon_box.content,
+            "title": text_col.controls[0].controls[0],
+            "subtitle": text_col.controls[1],
+        }
         return card
+
+    def _wifi_subtitle_for(self, name: str) -> str:
+        cached = self._wifi_details_cache.get(name)
+        if cached is not None:
+            if cached.cipher and cached.cipher.lower() not in ("desconocido", "ninguno", "none"):
+                return f"{cached.authentication} · {cached.cipher}"
+            return cached.authentication or "Perfil guardado"
+        is_connected = name in self._wifi_connected_ssids
+        return "Red conectada actualmente" if is_connected else "Perfil Wi-Fi guardado"
+
+    def _style_wifi_card(self, name: str) -> bool:
+        """Actualiza en sitio estilo y subtítulo de una tarjeta. Devuelve False si no existe."""
+        refs = self._wifi_card_refs.get(name)
+        if refs is None:
+            return False
+        sel = name == self._selected_wifi_name
+        refs["card"].bgcolor = ft.Colors.PRIMARY_CONTAINER if sel else ft.Colors.SURFACE_CONTAINER_LOW
+        refs["card"].border = ft.Border.all(
+            1.5 if sel else 1.0, ft.Colors.PRIMARY if sel else ft.Colors.OUTLINE_VARIANT
+        )
+        refs["icon_box"].bgcolor = ft.Colors.PRIMARY if sel else ft.Colors.SURFACE_CONTAINER_HIGH
+        refs["icon"].color = ft.Colors.ON_PRIMARY if sel else ft.Colors.ON_SURFACE_VARIANT
+        refs["title"].color = ft.Colors.ON_PRIMARY_CONTAINER if sel else ft.Colors.ON_SURFACE
+        refs["subtitle"].color = ft.Colors.ON_PRIMARY_CONTAINER if sel else ft.Colors.ON_SURFACE_VARIANT
+        refs["subtitle"].value = self._wifi_subtitle_for(name)
+        return True
 
     def _render_wifi_list(self) -> None:
         q = self._wifi_search_query.lower()
@@ -1855,6 +1894,7 @@ class NetworkGUIApp:
             ]
             return
 
+        self._wifi_card_refs = {}
         self._wifi_list_col.controls = [self._build_wifi_card(name) for name in filtered]
 
     def _render_wifi_detail(self, details: Optional[WifiProfileDetails]) -> None:
@@ -2093,8 +2133,12 @@ class NetworkGUIApp:
         ]
 
     def _on_select_wifi(self, name: str) -> None:
+        previous = self._selected_wifi_name
         self._selected_wifi_name = name
-        self._render_wifi_list()
+        if previous:
+            self._style_wifi_card(previous)
+        if not self._style_wifi_card(name):
+            self._render_wifi_list()
         cached = self._wifi_details_cache.get(name)
         if cached is not None:
             cached.connected = (
@@ -2123,7 +2167,7 @@ class NetworkGUIApp:
         if name == self._selected_wifi_name:
             self._selected_wifi_details = details
             self._render_wifi_detail(details)
-        self._render_wifi_list()
+        self._style_wifi_card(name)
         self.page.update()
 
     async def _prefetch_wifi_security_subtitles(self, names: list[str]) -> None:
@@ -2142,8 +2186,8 @@ class NetworkGUIApp:
                 continue
             self._wifi_details_cache[name] = details
             if not self._closed and self._current_page_key == "wifi":
-                self._render_wifi_list()
-                self.page.update()
+                if self._style_wifi_card(name):
+                    self._wifi_card_refs[name]["subtitle"].update()
 
     async def _connect_wifi_task(self, name: str) -> None:
         self._set_busy(True, f'Conectando a "{name}"...')
