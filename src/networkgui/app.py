@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import os
 import sys
 import threading
@@ -13,56 +14,42 @@ from typing import Any, Callable, Optional
 import flet as ft
 
 from networkgui import __app_name__, __version__
+from networkgui.demo import DataProvider, get_data_provider, is_demo_mode
 from networkgui.diag import (
     PingStats,
-    ping_stream,
-    tracert_stream,
     validate_target as validate_diag_target,
 )
 from networkgui.netconfig import (
-    is_admin,
     parse_mask_or_prefix,
-    release_dhcp,
-    renew_dhcp,
-    restart_as_admin,
-    set_dhcp,
-    set_static,
     validate_static_config,
 )
-from networkgui.netinfo import NetInterface, list_interfaces
+from networkgui.netinfo import NetInterface
 from networkgui.ports import (
     PortEntry,
     is_dev_port,
     is_system_port,
-    kill_process as kill_port_process,
-    list_established_connections,
-    list_listening_ports,
 )
-from networkgui.profiles import (
-    NetworkProfile,
-    delete_profile as delete_ip_profile,
-    load_profiles as load_ip_profiles,
-    save_profile as save_ip_profile,
-)
+from networkgui.profiles import NetworkProfile
 from networkgui.routes import (
     Route,
-    add_route,
-    delete_route,
     is_multicast_or_broadcast_route,
-    list_routes,
     validate_route_input,
 )
-from networkgui.wifi import (
-    WifiProfileDetails,
-    connect_profile as connect_wifi_profile,
-    delete_profile as delete_wifi_profile,
-    get_connected_ssids,
-    get_profile_details as get_wifi_profile_details,
-    list_saved_profiles as list_wifi_profiles,
-)
+from networkgui.wifi import WifiProfileDetails
 
 SEED_COLOR = "#1A73E8"
 MONO_FONT = "Consolas"
+APP_USER_MODEL_ID = "BlindForLove.NetworkGUI"
+
+
+def _set_windows_app_user_model_id() -> None:
+    """Fija el AppUserModelID en Windows para que la barra de tareas use el icono propio."""
+    if sys.platform != "win32":
+        return
+    try:
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
+    except Exception:
+        pass
 
 
 def _resource_path(relative_path: str) -> str:
@@ -163,14 +150,21 @@ class NetworkGUIApp:
         self.page = page
         self.clipboard = ft.Clipboard()
 
+        # Proveedor de datos (real o modo demostración)
+        self._demo_mode: bool = is_demo_mode()
+        self._provider: DataProvider = get_data_provider(self._demo_mode)
+
         # Estado general
-        self._is_admin: bool = is_admin()
+        self._is_admin: bool = self._provider.is_admin()
         self._closed: bool = False
         self._busy_ops: int = 0
         self._refresh_in_flight: bool = False
         self._auto_refresh_enabled: bool = False
         self._auto_refresh_task: Optional[Any] = None
-        self._show_virtual: bool = False
+        self._show_virtual: bool = self._demo_mode and (
+            os.environ.get("NETWORKGUI_DEMO_VIRTUAL", "").strip().lower()
+            in ("1", "true", "yes", "on")
+        )
 
         # Navegación ("interfaces" | "wifi" | "profiles" | "routes" | "ports" | "diag")
         self._has_wifi: bool = False
@@ -197,7 +191,7 @@ class NetworkGUIApp:
         self._wifi_prefetch_task: Optional[Any] = None
 
         # Estado de perfiles IP
-        self._ip_profiles: dict[str, NetworkProfile] = load_ip_profiles()
+        self._ip_profiles: dict[str, NetworkProfile] = self._provider.load_ip_profiles()
 
         # Estado de rutas IPv4
         self._routes: list[Route] = []
@@ -242,14 +236,30 @@ class NetworkGUIApp:
         self.page.padding = 0
         self.page.theme = ft.Theme(color_scheme_seed=SEED_COLOR, use_material3=True)
         self.page.dark_theme = ft.Theme(color_scheme_seed=SEED_COLOR, use_material3=True)
-        self.page.theme_mode = ft.ThemeMode.SYSTEM
+        theme_override = os.environ.get("NETWORKGUI_THEME", "").strip().lower()
+        if theme_override == "dark":
+            self.page.theme_mode = ft.ThemeMode.DARK
+        elif theme_override == "light":
+            self.page.theme_mode = ft.ThemeMode.LIGHT
+        else:
+            self.page.theme_mode = ft.ThemeMode.SYSTEM
 
-        self.page.window.width = 1180
-        self.page.window.height = 760
+        win_w, win_h = 1180, 760
+        size_override = os.environ.get("NETWORKGUI_WINDOW_SIZE", "").strip().lower()
+        if "x" in size_override:
+            parts = size_override.split("x", 1)
+            try:
+                cand_w, cand_h = int(parts[0]), int(parts[1])
+                if cand_w >= 900 and cand_h >= 600:
+                    win_w, win_h = cand_w, cand_h
+            except ValueError:
+                pass
+        self.page.window.width = win_w
+        self.page.window.height = win_h
         self.page.window.min_width = 900
         self.page.window.min_height = 600
 
-        icon_path = _resource_path(os.path.join("assets", "icon.ico"))
+        icon_path = os.path.abspath(_resource_path(os.path.join("assets", "icon.ico")))
         if os.path.isfile(icon_path):
             self.page.window.icon = icon_path
 
@@ -338,7 +348,7 @@ class NetworkGUIApp:
             )
 
         self._virtual_switch = ft.Switch(
-            value=False,
+            value=self._show_virtual,
             on_change=self._on_toggle_virtual,
             scale=0.85,
         )
@@ -359,9 +369,16 @@ class NetworkGUIApp:
         )
         self._update_theme_toggle_icon()
 
+        icon_png_path = _resource_path(os.path.join("assets", "icon.png"))
+        leading_control: ft.Control = (
+            ft.Image(src="icon.png", width=28, height=28, fit=ft.BoxFit.CONTAIN)
+            if os.path.isfile(icon_png_path)
+            else ft.Icon(ft.Icons.HUB, color=ft.Colors.PRIMARY, size=24)
+        )
+
         self.page.appbar = ft.AppBar(
             leading=ft.Container(
-                content=ft.Icon(ft.Icons.HUB, color=ft.Colors.PRIMARY, size=24),
+                content=leading_control,
                 alignment=ft.Alignment.CENTER,
             ),
             leading_width=52,
@@ -1495,7 +1512,7 @@ class NetworkGUIApp:
     async def _apply_dhcp_task(self, alias: str, iface_index: int) -> None:
         self._set_busy(True, f'Aplicando DHCP en "{alias}"...')
         try:
-            ok, msg = await asyncio.to_thread(set_dhcp, alias, iface_index)
+            ok, msg = await asyncio.to_thread(self._provider.set_dhcp, alias, iface_index)
         except Exception as exc:
             ok, msg = False, str(exc)
         finally:
@@ -1522,7 +1539,7 @@ class NetworkGUIApp:
         self._set_busy(True, f'Aplicando IP estática en "{alias}"...')
         try:
             ok, msg = await asyncio.to_thread(
-                set_static,
+                self._provider.set_static,
                 alias,
                 ip,
                 mask,
@@ -1559,14 +1576,14 @@ class NetworkGUIApp:
     async def _renew_dhcp_task(self, alias: str) -> None:
         self._set_busy(True, f'Renovando IP en "{alias}"...')
         try:
-            ok, msg = await asyncio.to_thread(renew_dhcp, alias)
+            ok, msg = await asyncio.to_thread(self._provider.renew_dhcp, alias)
         except Exception as exc:
             ok, msg = False, str(exc)
         finally:
             self._set_busy(False)
 
         if ok:
-            self._show_snack(f'Concesión DHCP renovada en "{alias}".')
+            self._show_snack(msg if self._demo_mode else f'Concesión DHCP renovada en "{alias}".')
         else:
             self._show_error_dialog("Error al renovar DHCP", msg)
         await self.refresh_interfaces(prefill_form=not self._form_dirty)
@@ -1589,14 +1606,14 @@ class NetworkGUIApp:
     async def _release_dhcp_task(self, alias: str) -> None:
         self._set_busy(True, f'Liberando IP en "{alias}"...')
         try:
-            ok, msg = await asyncio.to_thread(release_dhcp, alias)
+            ok, msg = await asyncio.to_thread(self._provider.release_dhcp, alias)
         except Exception as exc:
             ok, msg = False, str(exc)
         finally:
             self._set_busy(False)
 
         if ok:
-            self._show_snack(f'Concesión DHCP liberada en "{alias}".')
+            self._show_snack(msg if self._demo_mode else f'Concesión DHCP liberada en "{alias}".')
         else:
             self._show_error_dialog("Error al liberar IP", msg)
         await self.refresh_interfaces(prefill_form=not self._form_dirty)
@@ -1878,14 +1895,21 @@ class NetworkGUIApp:
         )
 
         if has_pwd:
+            reveal_demo_pwd = (
+                self._demo_mode
+                and details.connected
+                and os.environ.get("NETWORKGUI_DEMO_REVEAL_WIFI", "").strip().lower()
+                in ("1", "true", "yes", "on")
+            )
             pwd_field = ft.TextField(
                 label="Contraseña",
                 value=details.password,
-                password=True,
-                can_reveal_password=True,
+                password=not reveal_demo_pwd,
+                can_reveal_password=not reveal_demo_pwd,
                 read_only=True,
                 border=ft.OutlineInputBorder(border_radius=12),
                 text_style=ft.TextStyle(font_family=MONO_FONT),
+                suffix_icon=ft.Icons.VISIBILITY_OFF if reveal_demo_pwd else None,
                 expand=True,
             )
             copy_pwd_btn = ft.IconButton(
@@ -2087,7 +2111,7 @@ class NetworkGUIApp:
         self._set_busy(True, f'Leyendo perfil Wi-Fi "{name}"...')
         try:
             details = await asyncio.to_thread(
-                get_wifi_profile_details, name, connected_copy
+                self._provider.get_wifi_profile_details, name, connected_copy
             )
         except Exception as exc:
             self._set_busy(False, f"Error al leer perfil Wi-Fi: {exc}")
@@ -2112,7 +2136,7 @@ class NetworkGUIApp:
                 continue
             try:
                 details = await asyncio.to_thread(
-                    get_wifi_profile_details, name, connected_copy
+                    self._provider.get_wifi_profile_details, name, connected_copy
                 )
             except Exception:
                 continue
@@ -2124,7 +2148,7 @@ class NetworkGUIApp:
     async def _connect_wifi_task(self, name: str) -> None:
         self._set_busy(True, f'Conectando a "{name}"...')
         try:
-            ok, msg = await asyncio.to_thread(connect_wifi_profile, name)
+            ok, msg = await asyncio.to_thread(self._provider.connect_wifi_profile, name)
         except Exception as exc:
             ok, msg = False, str(exc)
         finally:
@@ -2152,7 +2176,7 @@ class NetworkGUIApp:
     async def _delete_wifi_task(self, name: str) -> None:
         self._set_busy(True, f'Eliminando perfil Wi-Fi "{name}"...')
         try:
-            ok, msg = await asyncio.to_thread(delete_wifi_profile, name)
+            ok, msg = await asyncio.to_thread(self._provider.delete_wifi_profile, name)
         except Exception as exc:
             ok, msg = False, str(exc)
         finally:
@@ -2210,7 +2234,7 @@ class NetworkGUIApp:
         )
 
     def _render_profiles_page(self) -> None:
-        self._ip_profiles = load_ip_profiles()
+        self._ip_profiles = self._provider.load_ip_profiles()
         selected_iface = self._get_selected_interface()
         if selected_iface is not None:
             self._profiles_target_text.value = (
@@ -2440,13 +2464,14 @@ class NetworkGUIApp:
 
     def _on_delete_saved_profile(self, name: str) -> None:
         def _do_delete() -> None:
-            delete_ip_profile(name)
+            self._provider.delete_ip_profile(name)
             if self._loaded_profile_name == name:
                 self._loaded_profile_name = None
                 self._loaded_profile_badge.visible = False
             self._render_profiles_page()
             self.page.update()
-            self._show_snack(f'Perfil "{name}" eliminado.')
+            suffix = " (demo)" if self._demo_mode else ""
+            self._show_snack(f'Perfil "{name}" eliminado{suffix}.')
 
         self._open_confirm_dialog(
             title="Eliminar perfil IP",
@@ -2510,7 +2535,7 @@ class NetworkGUIApp:
                 dns2=dns2_val if mode == "static" else "",
             )
             try:
-                save_ip_profile(prof)
+                self._provider.save_ip_profile(prof)
             except Exception as exc:
                 self.page.pop_dialog()
                 self._show_error_dialog("Error al guardar perfil", str(exc))
@@ -2519,7 +2544,8 @@ class NetworkGUIApp:
             self.page.pop_dialog()
             self._render_profiles_page()
             self.page.update()
-            self._show_snack(f'Perfil "{prof_name}" guardado correctamente.')
+            suffix = " (demo)" if self._demo_mode else ""
+            self._show_snack(f'Perfil "{prof_name}" guardado correctamente{suffix}.')
 
         dlg = ft.AlertDialog(
             modal=True,
@@ -3049,7 +3075,7 @@ class NetworkGUIApp:
         self._set_busy(True, f"Añadiendo ruta {destination}...")
         try:
             ok, msg = await asyncio.to_thread(
-                add_route, destination, next_hop, interface_index, metric, persistent
+                self._provider.add_route, destination, next_hop, interface_index, metric, persistent
             )
         except Exception as exc:
             ok, msg = False, str(exc)
@@ -3142,7 +3168,7 @@ class NetworkGUIApp:
         self._set_busy(True, f"Eliminando ruta {destination}...")
         try:
             ok, msg = await asyncio.to_thread(
-                delete_route, destination, interface_index, next_hop
+                self._provider.delete_route, destination, interface_index, next_hop
             )
         except Exception as exc:
             ok, msg = False, str(exc)
@@ -3162,7 +3188,7 @@ class NetworkGUIApp:
         if not silent:
             self._set_busy(True, "Consultando tabla de rutas IPv4...")
         try:
-            routes = await asyncio.to_thread(list_routes)
+            routes = await asyncio.to_thread(self._provider.list_routes)
         except Exception as exc:
             self._routes_refresh_in_flight = False
             if not silent:
@@ -3501,7 +3527,7 @@ class NetworkGUIApp:
     async def _kill_port_process_task(self, pid: int, process_name: str) -> None:
         self._set_busy(True, f"Terminando proceso {process_name} (PID {pid})...")
         try:
-            ok, msg = await asyncio.to_thread(kill_port_process, pid)
+            ok, msg = await asyncio.to_thread(self._provider.kill_port_process, pid)
         except Exception as exc:
             ok, msg = False, str(exc)
         finally:
@@ -3928,9 +3954,9 @@ class NetworkGUIApp:
             self._set_busy(True, label)
         try:
             if mode == "listening":
-                entries = await asyncio.to_thread(list_listening_ports, True)
+                entries = await asyncio.to_thread(self._provider.list_listening_ports, True)
             else:
-                entries = await asyncio.to_thread(list_established_connections)
+                entries = await asyncio.to_thread(self._provider.list_established_connections)
         except Exception as exc:
             self._ports_refresh_in_flight = False
             if not silent:
@@ -4559,7 +4585,7 @@ class NetworkGUIApp:
 
         try:
             final_stats = await asyncio.to_thread(
-                ping_stream,
+                self._provider.ping_stream,
                 target,
                 source_ip,
                 count,
@@ -4645,7 +4671,7 @@ class NetworkGUIApp:
 
         try:
             ok, msg = await asyncio.to_thread(
-                tracert_stream,
+                self._provider.tracert_stream,
                 target,
                 timeout_ms,
                 30,
@@ -4678,7 +4704,7 @@ class NetworkGUIApp:
         self._set_busy(True, "Consultando interfaces de red...")
         try:
             def _fetch() -> tuple[list[NetInterface], list[NetInterface], bool]:
-                all_ifaces = list_interfaces(include_virtual=True)
+                all_ifaces = self._provider.list_interfaces(include_virtual=True)
                 has_wifi = any(i.type == "Wi-Fi" for i in all_ifaces)
                 visible = (
                     all_ifaces
@@ -4730,8 +4756,8 @@ class NetworkGUIApp:
         self._set_busy(True, "Cargando redes Wi-Fi guardadas...")
         try:
             def _fetch() -> tuple[list[str], set[str]]:
-                profiles = list_wifi_profiles()
-                connected = set(get_connected_ssids().values())
+                profiles = self._provider.list_wifi_profiles()
+                connected = set(self._provider.get_connected_ssids().values())
                 return profiles, connected
 
             profiles, connected = await asyncio.to_thread(_fetch)
@@ -4816,8 +4842,11 @@ class NetworkGUIApp:
             self.page.run_task(self.refresh_interfaces, not self._form_dirty)
 
     async def _on_restart_as_admin(self, _e: ft.ControlEvent) -> None:
-        ok, msg = await asyncio.to_thread(restart_as_admin)
+        ok, msg = await asyncio.to_thread(self._provider.restart_as_admin)
         if ok:
+            if self._demo_mode:
+                self._show_snack(msg)
+                return
             self._on_page_close()
             await self.page.window.close()
         else:
@@ -4933,14 +4962,69 @@ class NetworkGUIApp:
         self.page.show_dialog(dlg)
 
 
+async def _apply_demo_startup_state(app: NetworkGUIApp) -> None:
+    """Navegación inicial opcional en modo demo (útil para demostraciones y capturas)."""
+    page_key = os.environ.get("NETWORKGUI_DEMO_PAGE", "").strip().lower()
+    aliases = {
+        "interfaces": "interfaces",
+        "wifi": "wifi",
+        "wi-fi": "wifi",
+        "profiles": "profiles",
+        "perfiles": "profiles",
+        "routes": "routes",
+        "rutas": "routes",
+        "ports": "ports",
+        "puertos": "ports",
+        "diag": "diag",
+        "diagnostico": "diag",
+    }
+    target_key = aliases.get(page_key, "")
+    if target_key and target_key in app._nav_keys:
+        app._switch_to_page(target_key)
+        if target_key == "wifi":
+            await app.refresh_wifi_profiles()
+        elif target_key == "routes":
+            await app.refresh_routes()
+        elif target_key == "ports":
+            if os.environ.get("NETWORKGUI_DEMO_PORTS_DEV", "").strip().lower() in (
+                "1",
+                "true",
+                "yes",
+                "on",
+            ):
+                app._ports_filter_dev = True
+                app._ports_chip_dev.selected = True
+            await app.refresh_ports()
+        elif target_key == "diag":
+            if os.environ.get("NETWORKGUI_DEMO_PING", "").strip().lower() in (
+                "1",
+                "true",
+                "yes",
+                "on",
+            ):
+                app._diag_target_field.value = "1.1.1.1"
+                app._diag_count_field.value = "12"
+                app.page.update()
+                iface = next((i for i in app._all_interfaces if i.status == "Up" and i.ipv4), None)
+                if iface is not None:
+                    await app._run_ping_task(
+                        "1.1.1.1", iface.alias, iface.ipv4, 12, 32, 1000, False
+                    )
+
+
 async def _flet_main(page: ft.Page) -> None:
     app = NetworkGUIApp(page)
     await app.refresh_interfaces(prefill_form=True)
-    # Precarga silenciosa de rutas para mostrar el contador en la ficha de interfaz
-    page.run_task(app.refresh_routes, True)
+    if app._demo_mode:
+        await app.refresh_routes(silent=True)
+        await _apply_demo_startup_state(app)
+    else:
+        # Precarga silenciosa de rutas para mostrar el contador en la ficha de interfaz
+        page.run_task(app.refresh_routes, True)
 
 
 def main() -> None:
+    _set_windows_app_user_model_id()
     ft.run(_flet_main, name=__app_name__, assets_dir=_resource_path("assets"))
 
 

@@ -42,42 +42,15 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $IconPath = Join-Path $RepoRoot "assets\icon.ico"
-if (-not (Test-Path $IconPath)) {
-    Write-Host "[3/4] Generando assets\icon.ico a partir del diseño de assets\icon.svg..." -ForegroundColor Cyan
-    & $VenvPip install pillow --quiet
+$IconPngPath = Join-Path $RepoRoot "assets\icon.png"
+if (-not (Test-Path $IconPath) -or -not (Test-Path $IconPngPath)) {
+    Write-Host "[3/4] Generando assets\icon.ico y assets\icon.png desde assets\icon.svg..." -ForegroundColor Cyan
+    & $VenvPip install -r requirements-dev.txt --quiet
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-    $IconScript = @'
-import os
-from PIL import Image, ImageDraw, ImageFont
-
-size = 512
-img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-draw = ImageDraw.Draw(img)
-radius = int(round(14 / 64 * size))
-draw.rounded_rectangle([(0, 0), (size - 1, size - 1)], radius=radius, fill=(0x93, 0x33, 0xEA, 255))
-
-font_size = int(round(34 / 64 * size))
-font = None
-for fp in (r"C:\Windows\Fonts\seguisb.ttf", r"C:\Windows\Fonts\segoeuib.ttf", r"C:\Windows\Fonts\arialbd.ttf"):
-    if os.path.isfile(fp):
-        font = ImageFont.truetype(fp, font_size)
-        break
-if font is None:
-    font = ImageFont.load_default()
-
-bbox = draw.textbbox((0, 0), "N", font=font)
-tw = bbox[2] - bbox[0]
-th = bbox[3] - bbox[1]
-draw.text(((size - tw) / 2 - bbox[0], (size - th) / 2 - bbox[1]), "N", fill=(255, 255, 255, 255), font=font)
-
-sizes = [(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)]
-img.save(r"assets\icon.ico", format="ICO", sizes=sizes)
-'@
-    $IconScript | & $VenvPython -
+    & $VenvPython tools\make_icon.py
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 } else {
-    Write-Host "[3/4] Icono assets\icon.ico ya presente." -ForegroundColor Cyan
+    Write-Host "[3/4] Iconos assets\icon.ico y assets\icon.png ya presentes." -ForegroundColor Cyan
 }
 
 Write-Host "[4/4] Compilando dist\NetworkGUI.exe con flet pack (un solo archivo, UAC admin, cliente offline incluido)..." -ForegroundColor Cyan
@@ -89,6 +62,7 @@ $env:PYTHONPATH = Join-Path $RepoRoot "src"
     --icon assets\icon.ico `
     --uac-admin `
     --add-data "assets\icon.ico;assets" `
+    --add-data "assets\icon.png;assets" `
     --product-name "NetworkGUI" `
     --file-description "Panel de interfaces de red para Windows" `
     --product-version "1.0.0" `

@@ -1,4 +1,65 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#9333ea"/>
-  <text x="32" y="32" dy="0.35em" text-anchor="middle" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="32" font-weight="600" fill="#ffffff">N</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <!-- Material 3 vibrant blue gradient anchored on #1A73E8 -->
+    <linearGradient id="bgGrad" x1="0.12" y1="0.06" x2="0.88" y2="0.96">
+      <stop offset="0%" stop-color="#4A8FF7"/>
+      <stop offset="52%" stop-color="#1A73E8"/>
+      <stop offset="100%" stop-color="#114BB5"/>
+    </linearGradient>
+
+    <!-- Soft top-left glass highlight -->
+    <radialGradient id="topGlow" cx="0.28" cy="0.16" r="0.68">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.22"/>
+      <stop offset="55%" stop-color="#FFFFFF" stop-opacity="0.05"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Subtle bottom-right depth vignette -->
+    <radialGradient id="bottomShade" cx="0.82" cy="0.88" r="0.58">
+      <stop offset="0%" stop-color="#08276B" stop-opacity="0.32"/>
+      <stop offset="100%" stop-color="#08276B" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Soft glyph elevation shadow -->
+    <filter id="glyphShadow" x="-15%" y="-15%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="8" stdDeviation="9" flood-color="#0A2B6E" flood-opacity="0.30"/>
+    </filter>
+  </defs>
+
+  <!-- Material 3 rounded-square (squircle) base -->
+  <rect x="16" y="16" width="480" height="480" rx="112" ry="112" fill="url(#bgGrad)"/>
+  <rect x="16" y="16" width="480" height="480" rx="112" ry="112" fill="url(#topGlow)"/>
+  <rect x="16" y="16" width="480" height="480" rx="112" ry="112" fill="url(#bottomShade)"/>
+  <rect x="19" y="19" width="474" height="474" rx="109" ry="109" fill="none" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="3"/>
+
+  <!-- Network topology + wireless signal + control hub emblem -->
+  <g filter="url(#glyphShadow)" transform="translate(0, 14)">
+    <!-- Upper wireless arcs crowning the hub -->
+    <path d="M 164 134 A 132 132 0 0 1 348 134"
+          fill="none" stroke="#D8E9FF" stroke-width="22" stroke-linecap="round"/>
+    <path d="M 196 174 A 86 86 0 0 1 316 174"
+          fill="none" stroke="#EAF3FF" stroke-width="22" stroke-linecap="round"/>
+
+    <!-- Mesh links connecting the three nodes -->
+    <line x1="256" y1="226" x2="152" y2="352"
+          stroke="#FFFFFF" stroke-opacity="0.92" stroke-width="24" stroke-linecap="round"/>
+    <line x1="256" y1="226" x2="360" y2="352"
+          stroke="#FFFFFF" stroke-opacity="0.92" stroke-width="24" stroke-linecap="round"/>
+    <!-- Bottom horizontal bus with subtle control-slider pill accent -->
+    <line x1="152" y1="352" x2="360" y2="352"
+          stroke="#CFE3FF" stroke-opacity="0.88" stroke-width="20" stroke-linecap="round"/>
+    <rect x="224" y="336" width="64" height="32" rx="16" ry="16" fill="#FFFFFF"/>
+    <circle cx="272" cy="352" r="9" fill="#1A73E8"/>
+
+    <!-- Top primary hub node (hollow ring style for precision feel) -->
+    <circle cx="256" cy="226" r="38" fill="#FFFFFF"/>
+    <circle cx="256" cy="226" r="16" fill="#1A73E8"/>
+
+    <!-- Bottom-left & bottom-right endpoint nodes -->
+    <circle cx="152" cy="352" r="34" fill="#FFFFFF"/>
+    <circle cx="152" cy="352" r="13" fill="#2B7CEB"/>
+
+    <circle cx="360" cy="352" r="34" fill="#FFFFFF"/>
+    <circle cx="360" cy="352" r="13" fill="#2B7CEB"/>
+  </g>
 </svg>

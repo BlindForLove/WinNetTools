@@ -1,61 +1,117 @@
-<img src="assets/icon.svg" width="64" height="64" alt="NetworkGUI">
+<div align="center">
+
+<img src="assets/icon.png" width="96" height="96" alt="Icono de NetworkGUI">
 
 # NetworkGUI
 
-Aplicación de escritorio para **Windows 10/11** que permite consultar las interfaces de red del equipo (Ethernet, Wi-Fi y adaptadores virtuales/VPN), alternar entre **DHCP (IP automática)** y **configuración IPv4 manual/estática**, gestionar **perfiles IP reutilizables**, consultar y editar la **tabla de rutas IPv4**, inspeccionar **puertos abiertos y conexiones activas por proceso**, ejecutar **diagnósticos de ping/tracert por interfaz** y administrar las **redes Wi-Fi guardadas**.
+**Panel moderno de control y diagnóstico de red para Windows 10/11 construido con Material Design 3.**
+
+[![Windows 10/11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?style=flat-square&logo=windows&logoColor=white)](#descargar)
+[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)](#ejecutar-desde-el-código)
+[![Flet](https://img.shields.io/badge/UI-Flet%20Material%203-1A73E8?style=flat-square&logo=flutter&logoColor=white)](https://flet.dev)
+[![Licencia MIT](https://img.shields.io/badge/Licencia-MIT-2EA44F?style=flat-square)](LICENSE)
+
+<br>
+
+<img src="docs/screenshots/interfaces.png" alt="Panel principal de NetworkGUI — Interfaces de red" width="100%">
+
+</div>
+
+---
 
 ## Características
 
-- **Interfaz moderna Material Design 3**:
-  - Construida con **Flet** (motor Flutter nativo, Material 3) con soporte automático para **tema claro y oscuro** del sistema y selector manual en la barra superior.
-  - Navegación lateral mediante `NavigationRail` (**Interfaces**, **Wi-Fi** cuando existe adaptador Wi-Fi, **Perfiles**, **Rutas**, **Puertos** y **Diagnóstico**).
-  - Todas las consultas PowerShell/`netsh`/`ipconfig`/`ping`/`tracert` se ejecutan en segundo plano sin bloquear la interfaz ni abrir ventanas de consola.
-- **Panel de interfaces de red**:
-  - Vista maestro-detalle con tarjetas interactivas para adaptadores Ethernet, Wi-Fi y otros (con interruptor **Mostrar virtuales** para adaptadores Hyper-V, VPN, etc.).
-  - Muestra estado de conexión, modo actual (`DHCP` / `Estática`), IPv4, máscara/prefijo CIDR, puerta de enlace, servidores DNS, dirección MAC, velocidad de enlace, SSID conectado (Wi-Fi) y tráfico enviado/recibido (`psutil`), con copia rápida al portapapeles de IP y MAC.
-  - Accesos directos en la ficha de cada interfaz a **Rutas de esta interfaz** (con contador) y **Ping desde aquí**.
-  - Actualización manual y modo **Auto** cada 5 segundos (sin sobrescribir cambios en curso en el formulario).
-- **Configuración IPv4 (DHCP / Manual)**:
-  - Cambio rápido entre **DHCP** (IP y DNS automáticos) y **Manual** (IP estática).
-  - Acepta máscara decimal (`255.255.255.0`) o prefijo CIDR (`/24` o `24`) con validación en tiempo real mediante `ipaddress` (IP válida, máscara contigua, puerta de enlace dentro de la misma subred y DNS válidos).
-  - Botones de **Aplicar**, **Renovar IP** (`ipconfig /renew`) y **Liberar IP** (`ipconfig /release`) con diálogo de confirmación.
-- **Perfiles IP guardados**:
-  - Página dedicada para gestionar perfiles almacenados en `%APPDATA%\NetworkGUI\profiles.json`: guardar la configuración actual del formulario, cargarla para editarla, aplicarla directamente a la interfaz seleccionada o eliminar perfiles.
-- **Tabla de rutas IPv4** *(Rutas)*:
-  - Consulta mediante PowerShell (`Get-NetRoute`) con soporte para rutas activas y persistentes, resaltando la ruta por defecto (`0.0.0.0/0`).
-  - Filtros por interfaz, buscador en tiempo real e interruptor **Ocultar multicast/broadcast** activado por defecto.
-  - Añadir rutas persistentes o activas (`netsh interface ipv4 add route`) con validación CIDR/IP+máscara y eliminación con confirmación (con advertencia destacada al eliminar `0.0.0.0/0`).
-- **Puertos abiertos y conexiones activas** *(Puertos)*:
-  - Consulta en una sola llamada de PowerShell (`Get-NetTCPConnection` + `Get-NetUDPEndpoint` cruzado con `Get-Process`, con respaldo automático en `psutil`) para ver qué programa escucha en cada puerto local o mantiene conexiones TCP activas (**Escuchando** / **Conexiones activas**).
-  - Buscador en tiempo real (puerto, proceso o dirección), chips de filtro (**TCP**, **UDP**, **Solo localhost** y **Desarrollo** para puertos habituales como `3000-3010`, `4200`, `5000`, `5173`, `5432`, `6379`, `8000`, `8080`, `8443`, `9229`, `27017`, `3306`, `1433`, marcados con insignia **Dev**), interruptor **Ocultar sistema** activado por defecto y ordenación por columnas.
-  - Indicador de alcance (**Solo local**, **Todas las interfaces** con aviso de exposición en red, o **Interfaz específica**), tooltip con la ruta completa del ejecutable, acciones rápidas para **Abrir en navegador** (`http://localhost:<puerto>`), **Copiar URL** y **Terminar proceso** con diálogo de confirmación (protegiendo procesos críticos del sistema y la propia aplicación).
-  - Compatible con la actualización automática cada 5 segundos cuando el interruptor global **Auto** está activado.
-- **Diagnóstico de red** *(Diagnóstico)*:
-  - **Ping desde interfaz específica** (`ping -S <ip_origen>`) con selección de adaptador activo, accesos rápidos (puerta de enlace, `8.8.8.8`, `1.1.1.1`), número de paquetes o modo **Continuo (`-t`)**, tamaño de paquete y tiempo de espera.
-  - Consola monospace en tiempo real con auto-scroll, botón **Detener** inmediato, estadísticas en vivo (enviados, recibidos, perdidos %, mín/media/máx ms) y gráfica de latencia de los últimos 50 paquetes.
-  - Acción secundaria **Tracert** (`tracert -d`, utilizando la tabla de rutas del sistema). No requiere privilegios de administrador.
-- **Redes Wi-Fi guardadas** *(visible cuando el equipo dispone de adaptador Wi-Fi)*:
-  - Buscador en tiempo real, indicador **Conectada** en la red activa y subtítulo de seguridad.
-  - Consulta de SSID, autenticación, cifrado, modo de conexión y contraseña guardada (campo oculto con opción de revelar y botón **Copiar**).
-  - Opciones para **Conectar** a un perfil guardado o **Eliminar** con confirmación previa.
+### Interfaces de red y configuración IPv4 (tema claro y oscuro)
 
-## Requisitos de administrador
+- Vista maestro-detalle para adaptadores **Ethernet**, **Wi-Fi** y adaptadores virtuales/VPN (con interruptor **Mostrar virtuales**).
+- Consulta en vivo de IPv4, máscara/prefijo CIDR, puerta de enlace, DNS, MAC, velocidad de enlace, SSID conectado y tráfico enviado/recibido, con copia rápida al portapapeles.
+- Cambio inmediato entre **DHCP** y **Manual (IP estática)** con validación en tiempo real (`255.255.255.0` o `/24`), más botones **Renovar IP** (`ipconfig /renew`) y **Liberar IP** (`ipconfig /release`).
+- Soporte automático para **tema claro y oscuro** del sistema con conmutador manual y actualización automática cada 5 segundos.
 
-Modificar la dirección IP, renovar/liberar concesiones DHCP, añadir/eliminar rutas IPv4, consultar las contraseñas Wi-Fi almacenadas o terminar procesos de otros usuarios/servicios requiere **privilegios de administrador** en Windows (las consultas de puertos/conexiones y las herramientas de diagnóstico `ping`/`tracert` funcionan sin elevación):
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/interfaces.png" alt="Interfaces de red en tema claro" width="100%"><br>
+      <sub><b>Tema claro</b> — Vista principal e IPv4</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/interfaces-dark.png" alt="Interfaces de red en tema oscuro" width="100%"><br>
+      <sub><b>Tema oscuro</b> — Material Design 3</sub>
+    </td>
+  </tr>
+</table>
 
-- El ejecutable compilado (`dist\NetworkGUI.exe`) incluye el manifiesto `--uac-admin`, por lo que Windows solicitará elevación UAC automáticamente al abrirlo.
-- Al ejecutar desde código fuente sin elevar, la aplicación se abre en **modo solo lectura** y muestra un banner superior con el botón **Reiniciar como administrador**.
+### Redes Wi-Fi guardadas y Perfiles IP reutilizables
 
-## Ejecutar desde código fuente
+- **Wi-Fi** *(visible automáticamente si el equipo dispone de adaptador inalámbrico)*: buscador en tiempo real, indicador de red **Conectada**, tipo de autenticación/cifrado, visualización bajo demanda y copia de la contraseña guardada, conexión rápida y eliminación con confirmación.
+- **Perfiles IP**: guarda, carga en el formulario o aplica con un clic configuraciones IPv4 frecuentes almacenadas en `%APPDATA%\NetworkGUI\profiles.json`.
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/wifi.png" alt="Gestión de redes Wi-Fi guardadas" width="100%"><br>
+      <sub><b>Wi-Fi</b> — Perfiles guardados y consulta de clave</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/perfiles.png" alt="Perfiles IP guardados" width="100%"><br>
+      <sub><b>Perfiles IP</b> — Configuraciones reutilizables</sub>
+    </td>
+  </tr>
+</table>
+
+### Tabla de rutas IPv4 y Puertos abiertos
+
+- **Rutas IPv4**: lista rutas activas y persistentes (`Get-NetRoute`), resalta la ruta por defecto (`0.0.0.0/0`), filtra por interfaz u oculta multicast/broadcast, y permite añadir o eliminar rutas con validación CIDR y avisos de seguridad.
+- **Puertos abiertos y conexiones activas**: cruza `Get-NetTCPConnection`/`Get-NetUDPEndpoint` con procesos de Windows (con respaldo en `psutil`), distingue puertos de **Desarrollo** (`3000`, `5173`, `5432`, `6379`, `8000`, `8080`, `27017`...), señala exposición en **Todas las interfaces (`0.0.0.0`)** y ofrece accesos rápidos para abrir en navegador, copiar URL o terminar el proceso.
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/rutas.png" alt="Tabla de rutas IPv4" width="100%"><br>
+      <sub><b>Rutas</b> — Gestión de rutas activas y persistentes</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/puertos.png" alt="Puertos abiertos y conexiones activas" width="100%"><br>
+      <sub><b>Puertos</b> — Escucha local, filtros Dev y procesos</sub>
+    </td>
+  </tr>
+</table>
+
+### Diagnóstico de red por interfaz (`ping` / `tracert`)
+
+- Ejecuta **`ping -S <ip_origen>`** desde un adaptador concreto con accesos rápidos a la puerta de enlace, `8.8.8.8` y `1.1.1.1`, modo continuo (`-t`), tamaño de paquete y tiempo de espera configurables.
+- Muestra salida monospace en streaming, estadísticas en tiempo real (enviados, recibidos, perdidos %, mín/media/máx ms), gráfica de latencia de los últimos 50 paquetes y herramienta secundaria **`tracert -d`**.
+
+<div align="center">
+  <img src="docs/screenshots/diagnostico.png" alt="Diagnóstico de red con ping y gráfica de latencia" width="88%">
+</div>
+
+---
+
+## Descargar
+
+Descarga el ejecutable autocontenido (`NetworkGUI.exe`) desde la última versión publicada en GitHub Releases:
+
+- **[Descargar última versión (GitHub Releases)](https://github.com/BlindForLove/NetworkGUI/releases/latest)**
+
+> **Nota sobre permisos de administrador (UAC):** `NetworkGUI.exe` solicita elevación UAC al abrirse porque Windows exige privilegios elevados para modificar direcciones IP/DNS, renovar o liberar DHCP, añadir/eliminar rutas IPv4, consultar contraseñas Wi-Fi almacenadas en el sistema o finalizar procesos de otros usuarios/servicios. Si ejecutas la aplicación desde código fuente sin elevar, se abrirá en **modo solo lectura** con un botón para reiniciar como administrador.
+
+---
+
+## Ejecutar desde el código
 
 Requisitos: **Windows 10/11** y **Python 3.10+**.
 
 ```powershell
-# 1. Crear entorno virtual e instalar dependencias
+# 1. Clonar el repositorio
+git clone https://github.com/BlindForLove/NetworkGUI.git
+cd NetworkGUI
+
+# 2. Crear entorno virtual e instalar dependencias
 python -m venv .venv
 .\.venv\Scripts\pip.exe install -r requirements.txt
 
-# 2. Iniciar la aplicación
+# 3. Iniciar la aplicación
 .\.venv\Scripts\python.exe run.py
 ```
 
@@ -66,36 +122,81 @@ $env:PYTHONPATH = "src"
 .\.venv\Scripts\python.exe -m networkgui
 ```
 
-## Compilar el ejecutable (`dist\NetworkGUI.exe`)
+---
 
-Ejecute el script de compilación incluido en PowerShell:
+## Compilar el `.exe`
+
+El repositorio incluye un script de PowerShell que prepara `.venv`, instala las dependencias y genera un ejecutable de un solo archivo (`dist\NetworkGUI.exe`) con `flet pack` (`--uac-admin`, sin ventana de consola y con el cliente de escritorio incluido para funcionar **100 % sin conexión**):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
-El script crea `.venv` (si no existe), instala las dependencias de `requirements.txt` (incluyendo `flet[desktop,cli]`), asegura que exista `assets\icon.ico` y genera un ejecutable autocontenido de un solo archivo en `dist\NetworkGUI.exe` mediante `flet pack` (`--uac-admin`, sin consola y con el cliente de escritorio de Flet empaquetado para funcionar **100 % sin conexión**).
+Para regenerar `assets\icon.png` y `assets\icon.ico` a partir de `assets\icon.svg`:
+
+```powershell
+.\.venv\Scripts\pip.exe install -r requirements-dev.txt
+.\.venv\Scripts\python.exe tools\make_icon.py
+```
+
+---
+
+## Modo demo
+
+Puedes probar toda la interfaz sin tocar la configuración de red del equipo ni exponer datos reales activando la variable de entorno `NETWORKGUI_DEMO=1`:
+
+```powershell
+$env:NETWORKGUI_DEMO = "1"
+.\.venv\Scripts\python.exe run.py
+```
+
+En modo demo se cargan adaptadores ficticios (Ethernet estática, Wi-Fi DHCP y adaptador virtual WSL), perfiles Wi-Fi con claves de prueba, tabla de rutas, puertos de desarrollo y simulación de `ping`/`tracert`. Todas las acciones de escritura se simulan de forma segura sin aplicar cambios en Windows.
+
+---
 
 ## Estructura del proyecto
 
 ```text
 networkgui/
 ├── assets/
-│   ├── icon.svg
-│   └── icon.ico
+│   ├── icon.svg             # Diseño vectorial del icono de la aplicación
+│   ├── icon.png             # Icono rasterizado (512×512)
+│   └── icon.ico             # Icono Windows multitamaño (16..256 px)
+├── docs/
+│   └── screenshots/         # Capturas de la aplicación (modo demo)
 ├── src/networkgui/
 │   ├── __init__.py
 │   ├── __main__.py
-│   ├── app.py          # Interfaz Material Design 3 con Flet
-│   ├── netinfo.py      # Lectura de adaptadores mediante PowerShell + psutil
-│   ├── netconfig.py    # Validación IPv4 y aplicación con netsh/ipconfig
-│   ├── profiles.py     # Perfiles IP guardados en %APPDATA%\NetworkGUI\profiles.json
-│   ├── routes.py       # Tabla de rutas IPv4 (Get-NetRoute / netsh)
-│   ├── ports.py        # Puertos en escucha, conexiones TCP activas y cierre de procesos
-│   ├── diag.py         # Diagnóstico ping por interfaz (-S) y tracert en streaming
-│   └── wifi.py         # Lectura y gestión de perfiles Wi-Fi con netsh wlan
-├── run.py              # Punto de entrada
-├── requirements.txt
-├── build.ps1           # Script de compilación a .exe con flet pack
+│   ├── app.py               # Interfaz Material Design 3 con Flet
+│   ├── demo.py              # Proveedor de datos ficticios para NETWORKGUI_DEMO=1
+│   ├── netinfo.py           # Lectura de adaptadores mediante PowerShell + psutil
+│   ├── netconfig.py         # Validación IPv4 y aplicación con netsh/ipconfig
+│   ├── profiles.py          # Perfiles IP guardados en %APPDATA%\NetworkGUI\profiles.json
+│   ├── routes.py            # Tabla de rutas IPv4 (Get-NetRoute / netsh)
+│   ├── ports.py             # Puertos en escucha, conexiones TCP activas y cierre de procesos
+│   ├── diag.py              # Diagnóstico ping por interfaz (-S) y tracert en streaming
+│   └── wifi.py              # Lectura y gestión de perfiles Wi-Fi con netsh wlan
+├── tools/
+│   └── make_icon.py         # Generador reproducible de icon.png e icon.ico
+├── run.py                   # Punto de entrada
+├── build.ps1                # Script de compilación a dist\NetworkGUI.exe
+├── requirements.txt         # Dependencias de ejecución y empaquetado
+├── requirements-dev.txt     # Dependencias de desarrollo (regeneración de iconos)
+├── LICENSE                  # Licencia MIT
 └── README.md
 ```
+
+---
+
+## Seguridad y privacidad
+
+- **100 % local y sin telemetría**: NetworkGUI se ejecuta íntegramente en tu equipo y no realiza ninguna conexión externa salvo las pruebas de diagnóstico (`ping` / `tracert`) o aperturas en el navegador que tú inicies explícitamente.
+- **Claves Wi-Fi bajo demanda**: las contraseñas Wi-Fi nunca se almacenan ni se envían fuera de la aplicación; solo se consultan al sistema Windows (`netsh wlan show profile ... key=clear`) cuando accedes a la sección Wi-Fi con permisos de administrador, y permanecen ocultas hasta que decides revelarlas o copiarlas.
+- **Sin inyección de shell**: todos los comandos de sistema (`powershell.exe`, `netsh`, `ipconfig`, `ping`, `tracert`) se ejecutan con listas de argumentos (`shell=False`) y validación previa de entradas.
+- **Protección contra errores**: las operaciones destructivas (liberar IP, eliminar rutas, olvidar redes Wi-Fi o finalizar procesos) solicitan confirmación previa y protegen procesos críticos del sistema así como la propia aplicación.
+
+---
+
+## Licencia
+
+Distribuido bajo la licencia **MIT**. Consulta el archivo [LICENSE](LICENSE) para más información.
