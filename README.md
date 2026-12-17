@@ -6,16 +6,36 @@
 
 **Panel moderno de control y diagnóstico de red para Windows 10/11 construido con Material Design 3.**
 
-[![Windows 10/11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?style=flat-square&logo=windows&logoColor=white)](#descargar)
+[![Windows 10/11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?style=flat-square&logo=windows&logoColor=white)](#descargar-y-usar-sin-instalar-ni-compilar)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)](#ejecutar-desde-el-código)
 [![Flet](https://img.shields.io/badge/UI-Flet%20Material%203-1A73E8?style=flat-square&logo=flutter&logoColor=white)](https://flet.dev)
 [![Licencia MIT](https://img.shields.io/badge/Licencia-MIT-2EA44F?style=flat-square)](LICENSE)
 
 <br>
 
+<a href="https://github.com/BlindForLove/NetworkGUI/releases/latest/download/NetworkGUI.exe"><img src="https://img.shields.io/badge/Descargar-NetworkGUI.exe-1A73E8?style=for-the-badge&logo=windows&logoColor=white" alt="Descargar NetworkGUI.exe"></a>
+
+<sub>Portable · sin instalación · Windows 10/11</sub>
+
+<br><br>
+
 <img src="docs/screenshots/interfaces.png" alt="Panel principal de NetworkGUI — Interfaces de red" width="100%">
 
 </div>
+
+---
+
+## Descargar y usar (sin instalar ni compilar)
+
+NetworkGUI es **portable**: un único `.exe` que funciona sin instalar nada (ni Python ni dependencias).
+
+1. Descarga **[NetworkGUI.exe](https://github.com/BlindForLove/NetworkGUI/releases/latest/download/NetworkGUI.exe)** (o desde la página de [Releases](https://github.com/BlindForLove/NetworkGUI/releases/latest)).
+2. Haz doble clic. Si aparece *"Windows protegió su PC"* (SmartScreen, porque el ejecutable no está firmado digitalmente), pulsa **Más información → Ejecutar de todas formas**.
+3. Acepta el aviso de **permisos de administrador**: Windows los exige para cambiar IP/DNS, renovar o liberar DHCP, añadir o borrar rutas, ver contraseñas Wi-Fi guardadas y terminar procesos.
+
+Puedes guardarlo donde quieras (escritorio, USB…) y usarlo en cualquier PC con Windows 10/11.
+
+> Las secciones siguientes (*Ejecutar desde el código*, *Compilar el `.exe`*) son solo para quien quiera modificar el proyecto.
 
 ---
 
@@ -26,7 +46,8 @@
 - Vista maestro-detalle para adaptadores **Ethernet**, **Wi-Fi** y adaptadores virtuales/VPN (con interruptor **Mostrar virtuales**).
 - Consulta en vivo de IPv4, máscara/prefijo CIDR, puerta de enlace, DNS, MAC, velocidad de enlace, SSID conectado y tráfico enviado/recibido, con copia rápida al portapapeles.
 - Cambio inmediato entre **DHCP** y **Manual (IP estática)** con validación en tiempo real (`255.255.255.0` o `/24`), más botones **Renovar IP** (`ipconfig /renew`) y **Liberar IP** (`ipconfig /release`).
-- Soporte automático para **tema claro y oscuro** del sistema con conmutador manual y actualización automática cada 5 segundos.
+- Soporte automático para **tema claro y oscuro** del sistema con conmutador manual.
+- Interruptor **Auto**: refresca los datos automáticamente cada 5 segundos (IPs, estado, rutas, puertos…), útil para ver en directo cómo cambia la red tras conectar un cable o aplicar una configuración.
 
 <table>
   <tr>
@@ -85,16 +106,6 @@
 <div align="center">
   <img src="docs/screenshots/diagnostico.png" alt="Diagnóstico de red con ping y gráfica de latencia" width="88%">
 </div>
-
----
-
-## Descargar
-
-Descarga el ejecutable autocontenido (`NetworkGUI.exe`) desde la última versión publicada en GitHub Releases:
-
-- **[Descargar última versión (GitHub Releases)](https://github.com/BlindForLove/NetworkGUI/releases/latest)**
-
-> **Nota sobre permisos de administrador (UAC):** `NetworkGUI.exe` solicita elevación UAC al abrirse porque Windows exige privilegios elevados para modificar direcciones IP/DNS, renovar o liberar DHCP, añadir/eliminar rutas IPv4, consultar contraseñas Wi-Fi almacenadas en el sistema o finalizar procesos de otros usuarios/servicios. Si ejecutas la aplicación desde código fuente sin elevar, se abrirá en **modo solo lectura** con un botón para reiniciar como administrador.
 
 ---
 
