@@ -7,9 +7,11 @@ import re
 import subprocess
 import threading
 import unicodedata
+from collections import deque
 from dataclasses import dataclass, field
 from typing import Callable, Iterable, Optional
 
+from networkgui.syspaths import ping_exe, safe_subprocess_cwd, tracert_exe
 from networkgui.wifi import decode_console_bytes
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -31,6 +33,12 @@ _LOSS_PHRASES = (
     "host de destino inaccesible",
     "destination net unreachable",
     "red de destino inaccesible",
+    "ttl expirado en transito",
+    "ttl expired in transit",
+    "time to live exceeded",
+    "tiempo de vida agotado",
+    "ttl abgelaufen bei ubertragung",
+    "duree de vie expiree lors du transit",
     "general failure",
     "error general",
     "transmit failed",
@@ -43,7 +51,7 @@ _LOSS_PHRASES = (
 
 @dataclass
 class PingStats:
-    """Estadísticas acumuladas en vivo durante un ping."""
+    """Estadísticas acumuladas en vivo durante un ping (O(1) por paquete, últimas 50 muestras)."""
 
     sent: int = 0
     received: int = 0
@@ -52,34 +60,27 @@ class PingStats:
     min_ms: Optional[float] = None
     avg_ms: Optional[float] = None
     max_ms: Optional[float] = None
-    rtts: list[Optional[float]] = field(default_factory=list)
+    rtts: deque[Optional[float]] = field(default_factory=lambda: deque(maxlen=50))
     stopped: bool = False
     error: Optional[str] = None
+    _rtt_sum: float = field(default=0.0, repr=False)
 
     def record_reply(self, rtt_ms: float) -> None:
         self.sent += 1
         self.received += 1
+        self.lost = max(0, self.sent - self.received)
+        self.loss_pct = (self.lost / self.sent) * 100.0
+        self._rtt_sum += rtt_ms
+        self.min_ms = rtt_ms if self.min_ms is None else min(self.min_ms, rtt_ms)
+        self.max_ms = rtt_ms if self.max_ms is None else max(self.max_ms, rtt_ms)
+        self.avg_ms = self._rtt_sum / self.received
         self.rtts.append(rtt_ms)
-        self._recompute()
 
     def record_loss(self) -> None:
         self.sent += 1
         self.lost += 1
+        self.loss_pct = (self.lost / self.sent) * 100.0
         self.rtts.append(None)
-        self._recompute()
-
-    def _recompute(self) -> None:
-        self.lost = max(0, self.sent - self.received)
-        self.loss_pct = (self.lost / self.sent * 100.0) if self.sent > 0 else 0.0
-        valid = [r for r in self.rtts if r is not None]
-        if valid:
-            self.min_ms = min(valid)
-            self.max_ms = max(valid)
-            self.avg_ms = sum(valid) / len(valid)
-        else:
-            self.min_ms = None
-            self.max_ms = None
-            self.avg_ms = None
 
     def snapshot(self) -> "PingStats":
         return PingStats(
@@ -90,15 +91,31 @@ class PingStats:
             min_ms=self.min_ms,
             avg_ms=self.avg_ms,
             max_ms=self.max_ms,
-            rtts=list(self.rtts[-50:]),
+            rtts=deque(self.rtts, maxlen=50),
             stopped=self.stopped,
             error=self.error,
+            _rtt_sum=self._rtt_sum,
         )
 
 
 def _normalize_ascii(text: str) -> str:
     decomposed = unicodedata.normalize("NFD", text)
     return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn").lower()
+
+
+def _parse_bounded_int(value: int | str, field_label: str, min_v: int, max_v: int) -> int:
+    if isinstance(value, bool):
+        raise ValueError(f"{field_label} debe ser un número entero entre {min_v} y {max_v}.")
+    if isinstance(value, int):
+        num = value
+    else:
+        raw = (str(value) if value is not None else "").strip()
+        if not (raw.isascii() and raw.isdigit()):
+            raise ValueError(f"{field_label} debe ser un número entero entre {min_v} y {max_v}.")
+        num = int(raw)
+    if not (min_v <= num <= max_v):
+        raise ValueError(f"{field_label} debe estar entre {min_v} y {max_v}.")
+    return num
 
 
 def validate_target(target: str) -> tuple[bool, str, str]:
@@ -135,7 +152,7 @@ def validate_target(target: str) -> tuple[bool, str, str]:
     if any(not _LABEL_RE.match(lbl) for lbl in labels):
         return False, "Nombre de host no válido.", ""
     # Evitar cadenas puramente numéricas con puntos que parecían IP inválida (ej. 999.1.2.3)
-    if all(lbl.isdigit() for lbl in labels):
+    if all(lbl.isascii() and lbl.isdigit() for lbl in labels):
         return False, f"Dirección IPv4 no válida: '{raw}'.", ""
 
     return True, "Destino válido.", raw
@@ -170,7 +187,7 @@ def parse_ping_line(line: str) -> tuple[Optional[str], Optional[float]]:
     Analiza una línea de salida de ping de forma independiente del idioma.
     Devuelve:
       - ("reply", rtt_ms) si es una respuesta con tiempo y TTL
-      - ("loss", None) si indica timeout o destino inaccesible
+      - ("loss", None) si indica timeout, TTL expirado o destino inaccesible
       - (None, None) para cabeceras, líneas vacías o resumen final
     """
     stripped = (line or "").strip()
@@ -257,28 +274,25 @@ def ping_stream(
         stats.error = msg_s
         return stats
 
-    if not continuous:
-        if not (1 <= int(count) <= 1000):
-            stats.error = "El número de paquetes debe estar entre 1 y 1000."
-            return stats
-    if not (0 <= int(size) <= 65500):
-        stats.error = "El tamaño de paquete debe estar entre 0 y 65500 bytes."
-        return stats
-    if not (100 <= int(timeout_ms) <= 30000):
-        stats.error = "El tiempo de espera debe estar entre 100 y 30000 ms."
+    try:
+        clean_count = 4 if continuous else _parse_bounded_int(count, "El número de paquetes", 1, 1000)
+        clean_size = _parse_bounded_int(size, "El tamaño de paquete", 0, 65500)
+        clean_timeout = _parse_bounded_int(timeout_ms, "El tiempo de espera", 100, 30000)
+    except ValueError as exc:
+        stats.error = str(exc)
         return stats
 
-    cmd = ["ping"]
+    cmd = [ping_exe()]
     if continuous:
         cmd.append("-t")
     else:
-        cmd.extend(["-n", str(int(count))])
+        cmd.extend(["-n", str(clean_count)])
     cmd.extend(
         [
             "-l",
-            str(int(size)),
+            str(clean_size),
             "-w",
-            str(int(timeout_ms)),
+            str(clean_timeout),
             "-S",
             clean_src,
             clean_target,
@@ -294,6 +308,7 @@ def ping_stream(
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             shell=False,
+            cwd=safe_subprocess_cwd(),
             creationflags=CREATE_NO_WINDOW,
         )
     except FileNotFoundError:
@@ -304,10 +319,14 @@ def ping_stream(
         return stats
 
     watcher = _spawn_stop_watcher(proc, ev, done_ev)
+    collected_lines: list[str] = []
+    rc: Optional[int] = None
     try:
         assert proc.stdout is not None
         for raw_line in iter(proc.stdout.readline, b""):
             line = decode_console_bytes(raw_line).rstrip("\r\n")
+            if line.strip() and len(collected_lines) < 25:
+                collected_lines.append(line.strip())
             if callback_line is not None:
                 callback_line(line)
 
@@ -324,6 +343,11 @@ def ping_stream(
             if ev.is_set():
                 stats.stopped = True
                 break
+        if not ev.is_set():
+            try:
+                rc = proc.wait(timeout=2.0)
+            except Exception:
+                rc = proc.poll()
     finally:
         done_ev.set()
         if proc.poll() is None:
@@ -335,6 +359,8 @@ def ping_stream(
                     proc.kill()
                 except Exception:
                     pass
+        if rc is None:
+            rc = proc.poll()
         try:
             if proc.stdout is not None:
                 proc.stdout.close()
@@ -344,6 +370,9 @@ def ping_stream(
 
     if ev.is_set():
         stats.stopped = True
+    elif rc is not None and rc != 0 and stats.sent == 0:
+        err_output = " ".join(collected_lines).strip()
+        stats.error = err_output or f"Ping finalizó con código de error {rc}."
 
     if callback_stats is not None:
         callback_stats(stats.snapshot())
@@ -363,16 +392,20 @@ def tracert_stream(
     ok_t, msg_t, clean_target = validate_target(target)
     if not ok_t:
         return False, msg_t
-    if not (100 <= int(timeout_ms) <= 30000):
-        return False, "El tiempo de espera debe estar entre 100 y 30000 ms."
+
+    try:
+        clean_timeout = _parse_bounded_int(timeout_ms, "El tiempo de espera", 100, 30000)
+        clean_hops = _parse_bounded_int(max_hops, "El máximo de saltos", 1, 255)
+    except ValueError as exc:
+        return False, str(exc)
 
     cmd = [
-        "tracert",
+        tracert_exe(),
         "-d",
         "-h",
-        str(int(max_hops)),
+        str(clean_hops),
         "-w",
-        str(int(timeout_ms)),
+        str(clean_timeout),
         clean_target,
     ]
     ev = stop_event or threading.Event()
@@ -384,6 +417,7 @@ def tracert_stream(
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             shell=False,
+            cwd=safe_subprocess_cwd(),
             creationflags=CREATE_NO_WINDOW,
         )
     except FileNotFoundError:

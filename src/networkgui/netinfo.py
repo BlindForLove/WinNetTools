@@ -10,6 +10,7 @@ from typing import Any, Optional
 
 import psutil
 
+from networkgui.syspaths import powershell_exe, safe_subprocess_cwd
 from networkgui.wifi import get_connected_ssids
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -76,7 +77,7 @@ $adapters = @(Get-NetAdapter -IncludeHidden:$false -ErrorAction SilentlyContinue
     }
 })
 
-$ipConfigs = @(Get-NetIPConfiguration -ErrorAction SilentlyContinue | ForEach-Object {
+$ipConfigs = @(Get-NetIPConfiguration -All -ErrorAction SilentlyContinue | ForEach-Object {
     $ipv4List = @($_.IPv4Address | ForEach-Object {
         [PSCustomObject]@{
             IPAddress    = [string]$_.IPAddress
@@ -91,6 +92,22 @@ $ipConfigs = @(Get-NetIPConfiguration -ErrorAction SilentlyContinue | ForEach-Ob
         IPv4Address        = $ipv4List
         IPv4DefaultGateway = $gwList
         DNSServer          = $dnsList
+    }
+})
+
+$ipAddresses = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object {
+    [PSCustomObject]@{
+        InterfaceIndex = [int]$_.InterfaceIndex
+        IPAddress      = [string]$_.IPAddress
+        PrefixLength   = [int]$_.PrefixLength
+        SkipAsSource   = [bool]$_.SkipAsSource
+    }
+})
+
+$persistentGws = @(Get-NetRoute -AddressFamily IPv4 -DestinationPrefix "0.0.0.0/0" -PolicyStore PersistentStore -ErrorAction SilentlyContinue | ForEach-Object {
+    [PSCustomObject]@{
+        InterfaceIndex = [int]$_.InterfaceIndex
+        NextHop        = [string]$_.NextHop
     }
 })
 
@@ -112,10 +129,12 @@ $dnsClients = @(Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction Sile
 })
 
 [PSCustomObject]@{
-    Adapters     = $adapters
-    IPConfigs    = $ipConfigs
-    IPInterfaces = $ipIfaces
-    DnsClients   = $dnsClients
+    Adapters       = $adapters
+    IPConfigs      = $ipConfigs
+    IPv4Addresses  = $ipAddresses
+    PersistentGws  = $persistentGws
+    IPInterfaces   = $ipIfaces
+    DnsClients     = $dnsClients
 } | ConvertTo-Json -Depth 4 -Compress
 """
 
@@ -142,6 +161,16 @@ class NetInterface:
     raw_status: str = ""
     bytes_sent: Optional[int] = None
     bytes_recv: Optional[int] = None
+    ipv4_addresses: list[tuple[str, Optional[int]]] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        if not self.ipv4_addresses and self.ipv4:
+            self.ipv4_addresses = [(self.ipv4, self.prefix)]
+
+    @property
+    def secondary_ipv4s(self) -> list[tuple[str, Optional[int]]]:
+        """Direcciones IPv4 secundarias configuradas además de la principal."""
+        return self.ipv4_addresses[1:] if len(self.ipv4_addresses) > 1 else []
 
 
 def _as_list(value: Any) -> list[Any]:
@@ -230,7 +259,7 @@ def _classify_adapter(adapter: dict[str, Any]) -> tuple[str, bool]:
 def _run_powershell_json() -> dict[str, Any]:
     """Ejecuta el script de PowerShell y parsea el resultado JSON."""
     cmd = [
-        "powershell.exe",
+        powershell_exe(),
         "-NoProfile",
         "-NonInteractive",
         "-ExecutionPolicy",
@@ -245,6 +274,7 @@ def _run_powershell_json() -> dict[str, Any]:
         encoding="utf-8",
         errors="replace",
         shell=False,
+        cwd=safe_subprocess_cwd(),
         timeout=20,
         creationflags=CREATE_NO_WINDOW,
     )
@@ -283,6 +313,8 @@ def list_interfaces(include_virtual: bool = False) -> list[NetInterface]:
     data = _run_powershell_json()
     adapters = _as_list(data.get("Adapters"))
     ip_configs = _as_list(data.get("IPConfigs"))
+    ip_addresses_raw = _as_list(data.get("IPv4Addresses"))
+    persistent_gws_raw = _as_list(data.get("PersistentGws"))
     ip_ifaces = _as_list(data.get("IPInterfaces"))
     dns_clients = _as_list(data.get("DnsClients"))
 
@@ -290,6 +322,36 @@ def list_interfaces(include_virtual: bool = False) -> list[NetInterface]:
     for cfg in ip_configs:
         if isinstance(cfg, dict) and "InterfaceIndex" in cfg:
             ip_cfg_by_idx[int(cfg["InterfaceIndex"])] = cfg
+
+    # Dirección IPv4 completa por interfaz desde Get-NetIPAddress (incluye secundarias y desconectadas)
+    ip_addrs_by_idx: dict[int, list[tuple[bool, str, Optional[int]]]] = {}
+    for entry in ip_addresses_raw:
+        if not isinstance(entry, dict) or "InterfaceIndex" not in entry:
+            continue
+        ip_str = str(entry.get("IPAddress") or "").strip()
+        if not ip_str:
+            continue
+        try:
+            ipaddress.IPv4Address(ip_str)
+        except ValueError:
+            continue
+        raw_p = entry.get("PrefixLength")
+        pref: Optional[int] = None
+        if raw_p is not None:
+            try:
+                pref = int(raw_p)
+            except (ValueError, TypeError):
+                pref = None
+        skip = bool(entry.get("SkipAsSource", False))
+        ip_addrs_by_idx.setdefault(int(entry["InterfaceIndex"]), []).append((skip, ip_str, pref))
+
+    persistent_gw_by_idx: dict[int, str] = {}
+    for entry in persistent_gws_raw:
+        if not isinstance(entry, dict) or "InterfaceIndex" not in entry:
+            continue
+        nh = str(entry.get("NextHop") or "").strip()
+        if nh and nh != "0.0.0.0":
+            persistent_gw_by_idx.setdefault(int(entry["InterfaceIndex"]), nh)
 
     ip_iface_by_idx: dict[int, dict[str, Any]] = {}
     for iface in ip_ifaces:
@@ -337,20 +399,44 @@ def list_interfaces(include_virtual: bool = False) -> list[NetInterface]:
 
         cfg = ip_cfg_by_idx.get(idx, {})
         ipv4_entries = _as_list(cfg.get("IPv4Address"))
-        ipv4 = ""
-        prefix: Optional[int] = None
-        if ipv4_entries and isinstance(ipv4_entries[0], dict):
-            ipv4 = str(ipv4_entries[0].get("IPAddress") or "").strip()
-            raw_prefix = ipv4_entries[0].get("PrefixLength")
+        all_ipv4s: list[tuple[str, Optional[int]]] = []
+        seen_ips: set[str] = set()
+
+        for item in ipv4_entries:
+            if not isinstance(item, dict):
+                continue
+            cand_ip = str(item.get("IPAddress") or "").strip()
+            if not cand_ip or cand_ip in seen_ips:
+                continue
+            try:
+                ipaddress.IPv4Address(cand_ip)
+            except ValueError:
+                continue
+            cand_pref: Optional[int] = None
+            raw_prefix = item.get("PrefixLength")
             if raw_prefix is not None:
                 try:
-                    prefix = int(raw_prefix)
+                    cand_pref = int(raw_prefix)
                 except (ValueError, TypeError):
-                    prefix = None
+                    cand_pref = None
+            seen_ips.add(cand_ip)
+            all_ipv4s.append((cand_ip, cand_pref))
+
+        # Completar con Get-NetIPAddress (no SkipAsSource primero) para secundarias y desconectadas
+        extra_addrs = sorted(ip_addrs_by_idx.get(idx, []), key=lambda t: (1 if t[0] else 0))
+        for _skip, cand_ip, cand_pref in extra_addrs:
+            if cand_ip not in seen_ips:
+                seen_ips.add(cand_ip)
+                all_ipv4s.append((cand_ip, cand_pref))
+
+        ipv4 = all_ipv4s[0][0] if all_ipv4s else ""
+        prefix: Optional[int] = all_ipv4s[0][1] if all_ipv4s else None
         mask = prefix_to_mask(prefix)
 
         gw_entries = _as_list(cfg.get("IPv4DefaultGateway"))
         gateway = str(gw_entries[0]).strip() if gw_entries else ""
+        if not gateway:
+            gateway = persistent_gw_by_idx.get(idx, "")
 
         # Preferir Get-DnsClientServerAddress (IPv4) con fallback a Get-NetIPConfiguration
         dns_list = dns_by_idx.get(idx)
@@ -400,6 +486,7 @@ def list_interfaces(include_virtual: bool = False) -> list[NetInterface]:
                 raw_status=raw_status,
                 bytes_sent=sent,
                 bytes_recv=recv,
+                ipv4_addresses=all_ipv4s,
             )
         )
 

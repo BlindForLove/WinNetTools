@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
+import ipaddress
 import os
 import sys
 import threading
 import webbrowser
 from datetime import datetime
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 import flet as ft
 
@@ -26,15 +27,22 @@ from networkgui.netconfig import (
 from networkgui.netinfo import NetInterface
 from networkgui.ports import (
     PortEntry,
+    build_port_url,
+    format_host_port,
+    get_own_protected_pids,
+    is_dev_entry,
     is_dev_port,
+    is_entry_protected,
     is_system_port,
 )
 from networkgui.profiles import NetworkProfile
 from networkgui.routes import (
     Route,
+    classify_route_delete_warning,
     is_multicast_or_broadcast_route,
     validate_route_input,
 )
+from networkgui import updater
 from networkgui.wifi import WifiProfileDetails
 
 SEED_COLOR = "#1A73E8"
@@ -158,9 +166,14 @@ class NetworkGUIApp:
         self._is_admin: bool = self._provider.is_admin()
         self._closed: bool = False
         self._busy_ops: int = 0
+        self._elevating: bool = False
         self._refresh_in_flight: bool = False
+        self._refresh_pending: bool = False
+        self._refresh_pending_prefill: bool = False
         self._auto_refresh_enabled: bool = False
         self._auto_refresh_task: Optional[Any] = None
+        self._auto_refresh_stop_event: Optional[asyncio.Event] = None
+        self._auto_refresh_gen: int = 0
         self._show_virtual: bool = self._demo_mode and (
             os.environ.get("NETWORKGUI_DEMO_VIRTUAL", "").strip().lower()
             in ("1", "true", "yes", "on")
@@ -186,8 +199,14 @@ class NetworkGUIApp:
         self._wifi_details_cache: dict[str, WifiProfileDetails] = {}
         self._selected_wifi_name: Optional[str] = None
         self._wifi_card_refs: dict[str, dict[str, ft.Control]] = {}
+        self._wifi_connect_btn: Optional[ft.Control] = None
+        self._wifi_delete_btn: Optional[ft.Control] = None
+        self._wifi_selected_is_gpo: bool = False
         self._selected_wifi_details: Optional[WifiProfileDetails] = None
         self._wifi_loaded_once: bool = False
+        self._wifi_refresh_in_flight: bool = False
+        self._wifi_refresh_pending: bool = False
+        self._wifi_refresh_pending_auto: bool = True
         self._wifi_search_query: str = ""
         self._wifi_prefetch_task: Optional[Any] = None
 
@@ -198,6 +217,8 @@ class NetworkGUIApp:
         self._routes: list[Route] = []
         self._routes_loaded_once: bool = False
         self._routes_refresh_in_flight: bool = False
+        self._routes_refresh_pending: bool = False
+        self._routes_refresh_pending_silent: bool = True
         self._routes_filter_iface: str = "all"  # "all" o str(interface_index)
         self._routes_search_query: str = ""
         self._routes_hide_mcast_bcast: bool = True
@@ -209,6 +230,8 @@ class NetworkGUIApp:
         self._ports_loaded_once: bool = False
         self._ports_established_loaded_once: bool = False
         self._ports_refresh_in_flight: bool = False
+        self._ports_refresh_pending: bool = False
+        self._ports_refresh_pending_silent: bool = True
         self._ports_search_query: str = ""
         self._ports_filter_tcp: bool = True
         self._ports_filter_udp: bool = True
@@ -223,6 +246,7 @@ class NetworkGUIApp:
         self._diag_running: bool = False
         self._diag_mode: Optional[str] = None  # "ping" | "tracert" | None
         self._diag_stop_event: threading.Event = threading.Event()
+        self._diag_active_events: set[threading.Event] = set()
         self._diag_stats: PingStats = PingStats()
         self._diag_max_console_lines: int = 500
 
@@ -301,10 +325,13 @@ class NetworkGUIApp:
 
     def _on_page_close(self, _e: Optional[ft.ControlEvent] = None) -> None:
         self._closed = True
+        self._auto_refresh_enabled = False
         self._diag_stop_event.set()
-        if self._auto_refresh_task is not None:
-            self._auto_refresh_task.cancel()
-            self._auto_refresh_task = None
+        for ev in list(self._diag_active_events):
+            ev.set()
+        if self._auto_refresh_stop_event is not None:
+            self._auto_refresh_stop_event.set()
+        self._auto_refresh_task = None
         if self._wifi_prefetch_task is not None:
             self._wifi_prefetch_task.cancel()
             self._wifi_prefetch_task = None
@@ -414,6 +441,11 @@ class NetworkGUIApp:
                 ft.Container(width=4),
                 self._refresh_btn,
                 self._theme_btn,
+                ft.IconButton(
+                    icon=ft.Icons.INFO_OUTLINE,
+                    tooltip="Acerca de y actualizaciones",
+                    on_click=self._on_open_about_dialog,
+                ),
             ],
         )
 
@@ -475,6 +507,50 @@ class NetworkGUIApp:
             ),
         )
 
+        # Banner de actualización disponible (oculto hasta que se detecte una)
+        self._update_info: Optional[updater.UpdateInfo] = None
+        self._update_in_progress = False
+        self._update_text = ft.Text(
+            "",
+            color=ft.Colors.ON_PRIMARY_CONTAINER,
+            size=13,
+            weight=ft.FontWeight.W_500,
+            expand=True,
+        )
+        self._update_progress = ft.ProgressBar(width=160, value=0, visible=False)
+        self._update_btn = ft.FilledButton(
+            "Actualizar ahora",
+            icon=ft.Icons.SYSTEM_UPDATE_ALT,
+            on_click=self._on_update_now,
+        )
+        self._update_banner = ft.Container(
+            visible=False,
+            bgcolor=ft.Colors.PRIMARY_CONTAINER,
+            padding=ft.Padding.symmetric(horizontal=20, vertical=8),
+            border=ft.Border.only(bottom=ft.BorderSide(1, ft.Colors.OUTLINE_VARIANT)),
+            content=ft.Row(
+                controls=[
+                    ft.Icon(ft.Icons.NEW_RELEASES, color=ft.Colors.ON_PRIMARY_CONTAINER, size=22),
+                    self._update_text,
+                    self._update_progress,
+                    ft.TextButton(
+                        "Novedades",
+                        on_click=self._on_open_release_notes,
+                        style=ft.ButtonStyle(color=ft.Colors.ON_PRIMARY_CONTAINER),
+                    ),
+                    self._update_btn,
+                    ft.IconButton(
+                        icon=ft.Icons.CLOSE,
+                        tooltip="Ocultar",
+                        icon_color=ft.Colors.ON_PRIMARY_CONTAINER,
+                        on_click=self._on_dismiss_update_banner,
+                    ),
+                ],
+                spacing=12,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
+        )
+
         # NavigationRail izquierdo
         self._nav_rail = ft.NavigationRail(
             selected_index=0,
@@ -529,6 +605,7 @@ class NetworkGUIApp:
                 ft.Column(
                     controls=[
                         self._admin_banner,
+                        self._update_banner,
                         self._global_progress,
                         self._page_host,
                         status_bar,
@@ -1147,6 +1224,20 @@ class NetworkGUIApp:
         ]
 
         extra_rows: list[ft.Control] = []
+        if iface.secondary_ipv4s:
+            sec_text = ", ".join(
+                f"{ip}/{pref}" if pref is not None else ip
+                for ip, pref in iface.secondary_ipv4s
+            )
+            extra_rows.append(
+                self._build_detail_tile(
+                    ft.Icons.LAYERS_OUTLINED,
+                    "Direcciones IPv4 secundarias",
+                    sec_text,
+                    monospace=True,
+                    copy_value=sec_text,
+                )
+            )
         if iface.type == "Wi-Fi":
             ssid_val = iface.ssid if iface.ssid else "No conectado"
             extra_rows.append(
@@ -1389,7 +1480,8 @@ class NetworkGUIApp:
         return False, msg
 
     def _update_form_state(self) -> None:
-        has_iface = self._get_selected_interface() is not None
+        selected = self._get_selected_interface()
+        has_iface = selected is not None
         is_static = self._current_mode() == "static"
         busy = self._busy_ops > 0
 
@@ -1408,17 +1500,61 @@ class NetworkGUIApp:
             self._clear_field_errors()
 
         can_write = has_iface and self._is_admin and not busy
+        can_dhcp_lease = (
+            can_write
+            and selected is not None
+            and selected.dhcp
+            and selected.status == "Up"
+        )
+        dhcp_disabled_tip: Optional[str] = None
+        if selected is not None and not can_dhcp_lease:
+            if not self._is_admin:
+                dhcp_disabled_tip = "Se requieren permisos de administrador"
+            elif not selected.dhcp:
+                dhcp_disabled_tip = "Solo disponible en interfaces configuradas por DHCP"
+            elif selected.status != "Up":
+                dhcp_disabled_tip = "La interfaz está desconectada"
+
         self._apply_btn.disabled = not (can_write and (form_valid if is_static else True))
-        self._renew_btn.disabled = not can_write
-        self._release_btn.disabled = not can_write
+        self._renew_btn.disabled = not can_dhcp_lease
+        self._renew_btn.tooltip = dhcp_disabled_tip
+        self._release_btn.disabled = not can_dhcp_lease
+        self._release_btn.tooltip = dhcp_disabled_tip
         self._action_ring.visible = busy
+
+    def _build_secondary_ips_warning(self, iface: NetInterface) -> Optional[ft.Control]:
+        if not iface.secondary_ipv4s:
+            return None
+        sec_list = ", ".join(
+            f"{ip}/{p}" if p is not None else ip for ip, p in iface.secondary_ipv4s
+        )
+        return ft.Container(
+            bgcolor=ft.Colors.ERROR_CONTAINER,
+            border_radius=ft.BorderRadius.all(12),
+            padding=ft.Padding.all(12),
+            content=ft.Row(
+                controls=[
+                    ft.Icon(ft.Icons.WARNING_AMBER, color=ft.Colors.ERROR, size=22),
+                    ft.Text(
+                        f"Aviso: esta interfaz tiene direcciones IPv4 secundarias ({sec_list}). "
+                        "Al aplicar una configuración estática se eliminarán todas las IP secundarias.",
+                        size=12,
+                        weight=ft.FontWeight.W_600,
+                        color=ft.Colors.ON_ERROR_CONTAINER,
+                        expand=True,
+                    ),
+                ],
+                spacing=10,
+                vertical_alignment=ft.CrossAxisAlignment.START,
+            ),
+        )
 
     # ------------------------------------------------------------------
     # Acciones IPv4 (Aplicar, Renovar, Liberar)
     # ------------------------------------------------------------------
     def _on_apply_clicked(self, _e: ft.ControlEvent) -> None:
         iface = self._get_selected_interface()
-        if iface is None or not self._is_admin:
+        if iface is None or not self._is_admin or self._busy_ops > 0:
             return
 
         alias = iface.alias
@@ -1456,8 +1592,12 @@ class NetworkGUIApp:
             self.page.update()
             return
 
-        summary = ft.Column(
-            controls=[
+        summary_controls: list[ft.Control] = []
+        sec_warn = self._build_secondary_ips_warning(iface)
+        if sec_warn is not None:
+            summary_controls.append(sec_warn)
+        summary_controls.extend(
+            [
                 ft.Text(f'¿Aplicar la siguiente configuración estática en "{alias}"?'),
                 ft.Container(
                     bgcolor=ft.Colors.SURFACE_CONTAINER_HIGH,
@@ -1475,7 +1615,10 @@ class NetworkGUIApp:
                         tight=True,
                     ),
                 ),
-            ],
+            ]
+        )
+        summary = ft.Column(
+            controls=summary_controls,
             tight=True,
             spacing=12,
         )
@@ -1564,36 +1707,54 @@ class NetworkGUIApp:
 
     def _on_renew_clicked(self, _e: ft.ControlEvent) -> None:
         iface = self._get_selected_interface()
-        if iface is None or not self._is_admin:
+        if (
+            iface is None
+            or not self._is_admin
+            or self._busy_ops > 0
+            or (not iface.dhcp)
+            or iface.status != "Up"
+        ):
             return
         alias = iface.alias
+        iface_index = iface.interface_index
         self._open_confirm_dialog(
             title="Renovar IP (DHCP)",
-            content=ft.Text(f'¿Ejecutar ipconfig /renew en la interfaz "{alias}"?'),
+            content=ft.Text(f'¿Renovar la concesión DHCP de la interfaz "{alias}"?'),
             confirm_label="Renovar IP",
-            on_confirm=lambda: self.page.run_task(self._renew_dhcp_task, alias),
+            on_confirm=lambda: self.page.run_task(
+                self._renew_dhcp_task, alias, iface_index
+            ),
         )
 
-    async def _renew_dhcp_task(self, alias: str) -> None:
+    async def _renew_dhcp_task(self, alias: str, iface_index: int) -> None:
         self._set_busy(True, f'Renovando IP en "{alias}"...')
         try:
-            ok, msg = await asyncio.to_thread(self._provider.renew_dhcp, alias)
+            ok, msg = await asyncio.to_thread(
+                self._provider.renew_dhcp, alias, iface_index
+            )
         except Exception as exc:
             ok, msg = False, str(exc)
         finally:
             self._set_busy(False)
 
         if ok:
-            self._show_snack(msg if self._demo_mode else f'Concesión DHCP renovada en "{alias}".')
+            self._show_snack(msg)
         else:
             self._show_error_dialog("Error al renovar DHCP", msg)
         await self.refresh_interfaces(prefill_form=not self._form_dirty)
 
     def _on_release_clicked(self, _e: ft.ControlEvent) -> None:
         iface = self._get_selected_interface()
-        if iface is None or not self._is_admin:
+        if (
+            iface is None
+            or not self._is_admin
+            or self._busy_ops > 0
+            or (not iface.dhcp)
+            or iface.status != "Up"
+        ):
             return
         alias = iface.alias
+        iface_index = iface.interface_index
         self._open_confirm_dialog(
             title="Liberar IP (DHCP)",
             content=ft.Text(
@@ -1601,20 +1762,24 @@ class NetworkGUIApp:
             ),
             confirm_label="Liberar IP",
             destructive=True,
-            on_confirm=lambda: self.page.run_task(self._release_dhcp_task, alias),
+            on_confirm=lambda: self.page.run_task(
+                self._release_dhcp_task, alias, iface_index
+            ),
         )
 
-    async def _release_dhcp_task(self, alias: str) -> None:
+    async def _release_dhcp_task(self, alias: str, iface_index: int) -> None:
         self._set_busy(True, f'Liberando IP en "{alias}"...')
         try:
-            ok, msg = await asyncio.to_thread(self._provider.release_dhcp, alias)
+            ok, msg = await asyncio.to_thread(
+                self._provider.release_dhcp, alias, iface_index
+            )
         except Exception as exc:
             ok, msg = False, str(exc)
         finally:
             self._set_busy(False)
 
         if ok:
-            self._show_snack(msg if self._demo_mode else f'Concesión DHCP liberada en "{alias}".')
+            self._show_snack(msg)
         else:
             self._show_error_dialog("Error al liberar IP", msg)
         await self.refresh_interfaces(prefill_form=not self._form_dirty)
@@ -1716,9 +1881,17 @@ class NetworkGUIApp:
         self._render_wifi_list()
         self.page.update()
 
+    def _is_wifi_profile_connected(self, name: str) -> bool:
+        if name in self._wifi_connected_ssids:
+            return True
+        cached = self._wifi_details_cache.get(name)
+        if cached is not None and cached.ssid and cached.ssid in self._wifi_connected_ssids:
+            return True
+        return False
+
     def _build_wifi_card(self, name: str) -> ft.Control:
         is_selected = name == self._selected_wifi_name
-        is_connected = name in self._wifi_connected_ssids
+        is_connected = self._is_wifi_profile_connected(name)
         cached = self._wifi_details_cache.get(name)
 
         base_bg = (
@@ -1743,16 +1916,13 @@ class NetworkGUIApp:
         else:
             subtitle = "Red conectada actualmente" if is_connected else "Perfil Wi-Fi guardado"
 
-        row_right: list[ft.Control] = []
-        if is_connected:
-            row_right.append(
-                _badge_pill(
-                    "Conectada",
-                    ft.Colors.SECONDARY_CONTAINER,
-                    ft.Colors.ON_SECONDARY_CONTAINER,
-                    icon=ft.Icons.CHECK,
-                )
-            )
+        connected_badge = _badge_pill(
+            "Conectada",
+            ft.Colors.SECONDARY_CONTAINER,
+            ft.Colors.ON_SECONDARY_CONTAINER,
+            icon=ft.Icons.CHECK,
+        )
+        connected_badge.visible = is_connected
 
         card = ft.Container(
             bgcolor=base_bg,
@@ -1797,7 +1967,7 @@ class NetworkGUIApp:
                                         overflow=ft.TextOverflow.ELLIPSIS,
                                         expand=True,
                                     ),
-                                    *row_right,
+                                    connected_badge,
                                 ],
                                 spacing=8,
                                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
@@ -1840,6 +2010,7 @@ class NetworkGUIApp:
             "icon_box": icon_box,
             "icon": icon_box.content,
             "title": text_col.controls[0].controls[0],
+            "connected_badge": connected_badge,
             "subtitle": text_col.controls[1],
         }
         return card
@@ -1850,11 +2021,11 @@ class NetworkGUIApp:
             if cached.cipher and cached.cipher.lower() not in ("desconocido", "ninguno", "none"):
                 return f"{cached.authentication} · {cached.cipher}"
             return cached.authentication or "Perfil guardado"
-        is_connected = name in self._wifi_connected_ssids
+        is_connected = self._is_wifi_profile_connected(name)
         return "Red conectada actualmente" if is_connected else "Perfil Wi-Fi guardado"
 
     def _style_wifi_card(self, name: str) -> bool:
-        """Actualiza en sitio estilo y subtítulo de una tarjeta. Devuelve False si no existe."""
+        """Actualiza en sitio estilo, insignia conectada y subtítulo de una tarjeta."""
         refs = self._wifi_card_refs.get(name)
         if refs is None:
             return False
@@ -1868,19 +2039,28 @@ class NetworkGUIApp:
         refs["title"].color = ft.Colors.ON_PRIMARY_CONTAINER if sel else ft.Colors.ON_SURFACE
         refs["subtitle"].color = ft.Colors.ON_PRIMARY_CONTAINER if sel else ft.Colors.ON_SURFACE_VARIANT
         refs["subtitle"].value = self._wifi_subtitle_for(name)
+        refs["connected_badge"].visible = self._is_wifi_profile_connected(name)
         return True
 
-    def _render_wifi_list(self) -> None:
+    def _get_filtered_sorted_wifi_names(self) -> list[str]:
         q = self._wifi_search_query.lower()
         filtered = (
             [p for p in self._wifi_profiles if q in p.lower()]
             if q
             else list(self._wifi_profiles)
         )
-        filtered.sort(key=lambda p: (0 if p in self._wifi_connected_ssids else 1, p.lower()))
+        filtered.sort(
+            key=lambda p: (0 if self._is_wifi_profile_connected(p) else 1, p.lower())
+        )
+        return filtered
+
+    def _render_wifi_list(self) -> None:
+        q = self._wifi_search_query.lower()
+        filtered = self._get_filtered_sorted_wifi_names()
         self._wifi_count_badge.content.controls[0].value = str(len(filtered))
 
         if not filtered:
+            self._wifi_card_refs = {}
             self._wifi_list_col.controls = [
                 _empty_state(
                     ft.Icons.WIFI_OFF,
@@ -1897,8 +2077,18 @@ class NetworkGUIApp:
         self._wifi_card_refs = {}
         self._wifi_list_col.controls = [self._build_wifi_card(name) for name in filtered]
 
+    def _update_wifi_action_buttons(self) -> None:
+        busy = self._busy_ops > 0
+        if self._wifi_connect_btn is not None:
+            self._wifi_connect_btn.disabled = busy
+        if self._wifi_delete_btn is not None:
+            self._wifi_delete_btn.disabled = busy or self._wifi_selected_is_gpo
+
     def _render_wifi_detail(self, details: Optional[WifiProfileDetails]) -> None:
         if details is None:
+            self._wifi_connect_btn = None
+            self._wifi_delete_btn = None
+            self._wifi_selected_is_gpo = False
             self._wifi_detail_host.controls = [
                 ft.Card(
                     variant=ft.CardVariant.OUTLINED,
@@ -1925,6 +2115,15 @@ class NetworkGUIApp:
                     ft.Colors.PRIMARY_CONTAINER,
                     ft.Colors.ON_PRIMARY_CONTAINER,
                     icon=ft.Icons.CHECK_CIRCLE_OUTLINE,
+                )
+            )
+        if details.is_group_policy:
+            header_badges.append(
+                _badge_pill(
+                    "Solo lectura (GPO)",
+                    ft.Colors.SURFACE_CONTAINER_HIGHEST,
+                    ft.Colors.ON_SURFACE_VARIANT,
+                    icon=ft.Icons.POLICY,
                 )
             )
 
@@ -1968,7 +2167,9 @@ class NetworkGUIApp:
             )
             pwd_note: Optional[ft.Control] = None
         else:
-            if not self._is_admin and not is_open:
+            if details.raw_error:
+                note_msg = details.raw_error
+            elif not self._is_admin and not is_open:
                 note_msg = (
                     "Contraseña no disponible: se requieren permisos de administrador "
                     "para leer las claves Wi-Fi guardadas."
@@ -1977,7 +2178,7 @@ class NetworkGUIApp:
                 note_msg = "Esta red no tiene contraseña almacenada (red abierta o autenticación empresarial)."
             pwd_field = ft.TextField(
                 label="Contraseña",
-                value="No disponible" if (not self._is_admin and not is_open) else "Sin contraseña",
+                value="No disponible" if (details.raw_error or (not self._is_admin and not is_open)) else "Sin contraseña",
                 read_only=True,
                 disabled=True,
                 border=ft.OutlineInputBorder(border_radius=12),
@@ -2017,24 +2218,36 @@ class NetworkGUIApp:
             )
 
         busy = self._busy_ops > 0
+        is_gpo = bool(details.is_group_policy)
+        iface_guid = details.interface_guid
         connect_btn = ft.FilledTonalButton(
             "Conectar",
             icon=ft.Icons.WIFI,
             disabled=busy,
-            on_click=lambda _e, n=details.name: self.page.run_task(
-                self._connect_wifi_task, n
+            on_click=lambda _e, n=details.name, g=iface_guid: self._on_connect_wifi_clicked(
+                n, g
             ),
         )
         delete_btn = ft.OutlinedButton(
             "Eliminar",
             icon=ft.Icons.DELETE_OUTLINE,
-            disabled=busy,
-            style=ft.ButtonStyle(
-                color=ft.Colors.ERROR,
-                side=ft.BorderSide(1, ft.Colors.ERROR),
+            disabled=busy or is_gpo,
+            tooltip=(
+                "Perfil administrado por Directiva de Grupo (solo lectura)"
+                if is_gpo
+                else None
             ),
-            on_click=lambda _e, n=details.name: self._on_delete_wifi_clicked(n),
+            style=ft.ButtonStyle(
+                color=ft.Colors.OUTLINE if is_gpo else ft.Colors.ERROR,
+                side=ft.BorderSide(1, ft.Colors.OUTLINE_VARIANT if is_gpo else ft.Colors.ERROR),
+            ),
+            on_click=lambda _e, n=details.name, g=iface_guid, gpo=is_gpo: self._on_delete_wifi_clicked(
+                n, g, gpo
+            ),
         )
+        self._wifi_connect_btn = connect_btn
+        self._wifi_delete_btn = delete_btn
+        self._wifi_selected_is_gpo = is_gpo
 
         card_controls: list[ft.Control] = [
             ft.Row(
@@ -2055,7 +2268,8 @@ class NetworkGUIApp:
                         controls=[
                             ft.Text(details.ssid, size=18, weight=ft.FontWeight.W_600),
                             ft.Text(
-                                f"Perfil: {details.name}",
+                                f"Perfil: {details.name}"
+                                + (f" · {details.interface_name}" if details.interface_name else ""),
                                 size=13,
                                 color=ft.Colors.ON_SURFACE_VARIANT,
                             ),
@@ -2132,46 +2346,79 @@ class NetworkGUIApp:
             )
         ]
 
+    @staticmethod
+    def _strip_wifi_password(details: WifiProfileDetails) -> WifiProfileDetails:
+        """Devuelve copia de metadatos sin clave en texto claro para la caché de subtítulos."""
+        return WifiProfileDetails(
+            name=details.name,
+            ssid=details.ssid,
+            authentication=details.authentication,
+            cipher=details.cipher,
+            connection_mode=details.connection_mode,
+            password=None,
+            connected=details.connected,
+            raw_error=details.raw_error,
+            interface_guid=details.interface_guid,
+            interface_name=details.interface_name,
+            is_group_policy=details.is_group_policy,
+        )
+
     def _on_select_wifi(self, name: str) -> None:
         previous = self._selected_wifi_name
         self._selected_wifi_name = name
-        if previous:
+        if previous and previous != name:
+            self._selected_wifi_details = None
             self._style_wifi_card(previous)
         if not self._style_wifi_card(name):
             self._render_wifi_list()
-        cached = self._wifi_details_cache.get(name)
-        if cached is not None:
-            cached.connected = (
-                cached.ssid in self._wifi_connected_ssids
-                or cached.name in self._wifi_connected_ssids
-            )
-            self._selected_wifi_details = cached
-            self._render_wifi_detail(cached)
         self.page.update()
         self.page.run_task(self._load_wifi_details_task, name)
 
-    async def _load_wifi_details_task(self, name: str) -> None:
+    async def _load_wifi_details_task(
+        self,
+        name: str,
+        *,
+        preserve_if_unchanged: bool = False,
+        silent: bool = False,
+    ) -> None:
         connected_copy = set(self._wifi_connected_ssids)
-        self._set_busy(True, f'Leyendo perfil Wi-Fi "{name}"...')
+        cached_prev = self._wifi_details_cache.get(name)
+        iface_guid = cached_prev.interface_guid if cached_prev is not None else None
+        if not silent:
+            self._set_busy(True, f'Leyendo perfil Wi-Fi "{name}"...')
+        err_msg = ""
+        details: Optional[WifiProfileDetails] = None
         try:
             details = await asyncio.to_thread(
-                self._provider.get_wifi_profile_details, name, connected_copy
+                self._provider.get_wifi_profile_details,
+                name,
+                connected_copy,
+                include_key=True,
+                interface_guid=iface_guid,
             )
         except Exception as exc:
-            self._set_busy(False, f"Error al leer perfil Wi-Fi: {exc}")
-            return
+            err_msg = f"Error al leer perfil Wi-Fi: {exc}"
         finally:
-            self._set_busy(False)
+            if not silent:
+                self._set_busy(False, err_msg)
 
-        self._wifi_details_cache[name] = details
+        if details is None or self._closed:
+            return
+
+        self._wifi_details_cache[name] = self._strip_wifi_password(details)
         if name == self._selected_wifi_name:
+            if preserve_if_unchanged and self._selected_wifi_details == details:
+                # No reconstruir el detalle si no hubo cambios (conserva contraseña revelada)
+                self._style_wifi_card(name)
+                self.page.update()
+                return
             self._selected_wifi_details = details
             self._render_wifi_detail(details)
         self._style_wifi_card(name)
         self.page.update()
 
     async def _prefetch_wifi_security_subtitles(self, names: list[str]) -> None:
-        """Carga en segundo plano el tipo de seguridad de los perfiles para el subtítulo."""
+        """Carga en segundo plano el tipo de seguridad sin solicitar contraseñas en claro."""
         connected_copy = set(self._wifi_connected_ssids)
         for name in names:
             if self._closed or self._current_page_key != "wifi":
@@ -2180,19 +2427,33 @@ class NetworkGUIApp:
                 continue
             try:
                 details = await asyncio.to_thread(
-                    self._provider.get_wifi_profile_details, name, connected_copy
+                    self._provider.get_wifi_profile_details,
+                    name,
+                    connected_copy,
+                    include_key=False,
                 )
             except Exception:
                 continue
-            self._wifi_details_cache[name] = details
+            self._wifi_details_cache[name] = self._strip_wifi_password(details)
             if not self._closed and self._current_page_key == "wifi":
                 if self._style_wifi_card(name):
-                    self._wifi_card_refs[name]["subtitle"].update()
+                    self._wifi_card_refs[name]["card"].update()
 
-    async def _connect_wifi_task(self, name: str) -> None:
+    def _on_connect_wifi_clicked(
+        self, name: str, interface_guid: Optional[str] = None
+    ) -> None:
+        if self._busy_ops > 0:
+            return
+        self.page.run_task(self._connect_wifi_task, name, interface_guid)
+
+    async def _connect_wifi_task(
+        self, name: str, interface_guid: Optional[str] = None
+    ) -> None:
         self._set_busy(True, f'Conectando a "{name}"...')
         try:
-            ok, msg = await asyncio.to_thread(self._provider.connect_wifi_profile, name)
+            ok, msg = await asyncio.to_thread(
+                self._provider.connect_wifi_profile, name, interface_guid
+            )
         except Exception as exc:
             ok, msg = False, str(exc)
         finally:
@@ -2206,7 +2467,14 @@ class NetworkGUIApp:
         else:
             self._show_error_dialog("Error al conectar a la red Wi-Fi", msg)
 
-    def _on_delete_wifi_clicked(self, name: str) -> None:
+    def _on_delete_wifi_clicked(
+        self,
+        name: str,
+        interface_guid: Optional[str] = None,
+        is_group_policy: bool = False,
+    ) -> None:
+        if self._busy_ops > 0 or is_group_policy:
+            return
         self._open_confirm_dialog(
             title="Eliminar perfil Wi-Fi",
             content=ft.Text(
@@ -2214,13 +2482,19 @@ class NetworkGUIApp:
             ),
             confirm_label="Eliminar",
             destructive=True,
-            on_confirm=lambda: self.page.run_task(self._delete_wifi_task, name),
+            on_confirm=lambda: self.page.run_task(
+                self._delete_wifi_task, name, interface_guid
+            ),
         )
 
-    async def _delete_wifi_task(self, name: str) -> None:
+    async def _delete_wifi_task(
+        self, name: str, interface_guid: Optional[str] = None
+    ) -> None:
         self._set_busy(True, f'Eliminando perfil Wi-Fi "{name}"...')
         try:
-            ok, msg = await asyncio.to_thread(self._provider.delete_wifi_profile, name)
+            ok, msg = await asyncio.to_thread(
+                self._provider.delete_wifi_profile, name, interface_guid
+            )
         except Exception as exc:
             ok, msg = False, str(exc)
         finally:
@@ -2442,7 +2716,7 @@ class NetworkGUIApp:
 
     def _on_apply_saved_profile(self, prof: NetworkProfile) -> None:
         iface = self._get_selected_interface()
-        if iface is None or not self._is_admin:
+        if iface is None or not self._is_admin or self._busy_ops > 0:
             return
         alias = iface.alias
         iface_index = iface.interface_index
@@ -2467,8 +2741,12 @@ class NetworkGUIApp:
             self._show_error_dialog(f'Perfil "{prof.name}" no válido', msg)
             return
 
-        summary = ft.Column(
-            controls=[
+        summary_controls: list[ft.Control] = []
+        sec_warn = self._build_secondary_ips_warning(iface)
+        if sec_warn is not None:
+            summary_controls.append(sec_warn)
+        summary_controls.extend(
+            [
                 ft.Text(f'¿Aplicar el perfil "{prof.name}" en la interfaz "{alias}"?'),
                 ft.Container(
                     bgcolor=ft.Colors.SURFACE_CONTAINER_HIGH,
@@ -2486,7 +2764,10 @@ class NetworkGUIApp:
                         tight=True,
                     ),
                 ),
-            ],
+            ]
+        )
+        summary = ft.Column(
+            controls=summary_controls,
             tight=True,
             spacing=12,
         )
@@ -2507,8 +2788,15 @@ class NetworkGUIApp:
         )
 
     def _on_delete_saved_profile(self, name: str) -> None:
+        if self._busy_ops > 0:
+            return
+
         def _do_delete() -> None:
-            self._provider.delete_ip_profile(name)
+            try:
+                self._provider.delete_ip_profile(name)
+            except Exception as exc:
+                self._show_error_dialog("Error al eliminar perfil", str(exc))
+                return
             if self._loaded_profile_name == name:
                 self._loaded_profile_name = None
                 self._loaded_profile_badge.visible = False
@@ -2526,6 +2814,8 @@ class NetworkGUIApp:
         )
 
     def _on_open_save_profile_dialog(self, _e: ft.ControlEvent) -> None:
+        if self._busy_ops > 0:
+            return
         mode = self._current_mode()
         ip_val = (self._ip_field.value or "").strip()
         mask_val = (self._mask_field.value or "").strip()
@@ -2562,12 +2852,37 @@ class NetworkGUIApp:
             ]
         )
 
+        submitted = False
+        save_btn = ft.FilledButton("Guardar", icon=ft.Icons.SAVE)
+
+        def _commit_save(prof: NetworkProfile) -> None:
+            nonlocal submitted
+            if submitted:
+                return
+            submitted = True
+            save_btn.disabled = True
+            try:
+                self._provider.save_ip_profile(prof)
+            except Exception as exc:
+                self._close_dialog(dlg)
+                self._show_error_dialog("Error al guardar perfil", str(exc))
+                return
+
+            self._close_dialog(dlg)
+            self._render_profiles_page()
+            self.page.update()
+            suffix = " (demo)" if self._demo_mode else ""
+            self._show_snack(f'Perfil "{prof.name}" guardado correctamente{suffix}.')
+
         def _on_save(_ev: ft.ControlEvent) -> None:
+            if submitted:
+                return
             prof_name = (name_field.value or "").strip()
             if not prof_name:
                 name_field.error = "Introduce un nombre para el perfil."
                 name_field.update()
                 return
+            name_field.error = None
 
             prof = NetworkProfile(
                 name=prof_name,
@@ -2578,18 +2893,22 @@ class NetworkGUIApp:
                 dns1=dns1_val if mode == "static" else "",
                 dns2=dns2_val if mode == "static" else "",
             )
-            try:
-                self._provider.save_ip_profile(prof)
-            except Exception as exc:
-                self.page.pop_dialog()
-                self._show_error_dialog("Error al guardar perfil", str(exc))
+            existing = self._provider.load_ip_profiles()
+            if prof_name in existing:
+                self._open_confirm_dialog(
+                    title="Sobrescribir perfil existente",
+                    content=ft.Text(
+                        f'Ya existe un perfil llamado "{prof_name}". ¿Deseas sobrescribirlo con la nueva configuración?'
+                    ),
+                    confirm_label="Sobrescribir",
+                    destructive=True,
+                    on_confirm=lambda: _commit_save(prof),
+                )
                 return
 
-            self.page.pop_dialog()
-            self._render_profiles_page()
-            self.page.update()
-            suffix = " (demo)" if self._demo_mode else ""
-            self._show_snack(f'Perfil "{prof_name}" guardado correctamente{suffix}.')
+            _commit_save(prof)
+
+        save_btn.on_click = _on_save
 
         dlg = ft.AlertDialog(
             modal=True,
@@ -2611,8 +2930,8 @@ class NetworkGUIApp:
                 ),
             ),
             actions=[
-                ft.TextButton("Cancelar", on_click=lambda _ev: self.page.pop_dialog()),
-                ft.FilledButton("Guardar", icon=ft.Icons.SAVE, on_click=_on_save),
+                ft.TextButton("Cancelar", on_click=lambda _ev: self._close_dialog(dlg)),
+                save_btn,
             ],
             actions_alignment=ft.MainAxisAlignment.END,
         )
@@ -2955,6 +3274,8 @@ class NetworkGUIApp:
         if not self._is_admin:
             self._show_snack("Se requieren permisos de administrador para añadir rutas.")
             return
+        if self._busy_ops > 0:
+            return
 
         iface_options: list[ft.DropdownOption] = []
         seen_idx: set[int] = set()
@@ -2996,7 +3317,7 @@ class NetworkGUIApp:
         )
         nh_field = ft.TextField(
             label="Puerta de enlace (next hop)",
-            hint_text="Ej. 192.168.1.1",
+            hint_text="Ej. 192.168.1.1 (o 0.0.0.0 si es en enlace)",
             border=border,
             text_style=ft.TextStyle(font_family=MONO_FONT),
         )
@@ -3019,7 +3340,39 @@ class NetworkGUIApp:
             value=True,
         )
         summary_hint = ft.Text("", size=12, color=ft.Colors.ON_SURFACE_VARIANT)
+        subnet_warn = ft.Text("", size=12, color=ft.Colors.AMBER_800, visible=False)
         add_btn = ft.FilledButton("Añadir ruta", icon=ft.Icons.ADD, disabled=True)
+        submitted = False
+
+        def _check_nexthop_subnet_warning(iface_idx: int, nh: str) -> str:
+            if not nh or nh == "0.0.0.0":
+                return ""
+            target_iface = next(
+                (i for i in self._all_interfaces if i.interface_index == iface_idx),
+                None,
+            )
+            if target_iface is None or not target_iface.ipv4_addresses:
+                return ""
+            nets: list[ipaddress.IPv4Network] = []
+            for ip_s, pref in target_iface.ipv4_addresses:
+                if ip_s and pref is not None:
+                    try:
+                        nets.append(ipaddress.IPv4Network(f"{ip_s}/{pref}", strict=False))
+                    except ValueError:
+                        continue
+            if not nets:
+                return ""
+            try:
+                nh_addr = ipaddress.IPv4Address(nh)
+            except ValueError:
+                return ""
+            if any(nh_addr in net for net in nets):
+                return ""
+            nets_str = ", ".join(str(n) for n in nets)
+            return (
+                f"Aviso: la puerta de enlace {nh} está fuera de la subred de "
+                f'"{target_iface.alias}" ({nets_str}).'
+            )
 
         def _validate(_ev: Optional[ft.ControlEvent] = None) -> None:
             dest_field.error = None
@@ -3027,6 +3380,8 @@ class NetworkGUIApp:
             metric_field.error = None
             iface_dd.error_text = None
             summary_hint.value = ""
+            subnet_warn.value = ""
+            subnet_warn.visible = False
 
             ok, msg, val = validate_route_input(
                 dest_field.value or "",
@@ -3035,15 +3390,27 @@ class NetworkGUIApp:
                 metric_field.value or "",
                 bool(persistent_cb.value),
             )
-            add_btn.disabled = not ok
+            add_btn.disabled = (not ok) or submitted
             if ok and val is not None:
+                via = "en enlace (0.0.0.0)" if val.next_hop == "0.0.0.0" else f"vía {val.next_hop}"
                 summary_hint.value = (
-                    f"Normalizada: {val.destination} vía {val.next_hop} · métrica {val.metric}"
+                    f"Normalizada: {val.destination} {via} · métrica {val.metric}"
                 )
+                warn = _check_nexthop_subnet_warning(val.interface_index, val.next_hop)
+                if warn:
+                    subnet_warn.value = warn
+                    subnet_warn.visible = True
             else:
                 low = msg.lower()
-                if any((dest_field.value or "").strip() for _ in [0]):
-                    if "destino" in low or "red de destino" in low or "bits de host" in low:
+                if (dest_field.value or "").strip():
+                    if (
+                        "destino" in low
+                        or "red de destino" in low
+                        or "bits de host" in low
+                        or "máscara" in low
+                        or "mascara" in low
+                        or "prefijo" in low
+                    ):
                         dest_field.error = msg
                 if (nh_field.value or "").strip() and "puerta de enlace" in low:
                     nh_field.error = msg
@@ -3060,7 +3427,10 @@ class NetworkGUIApp:
         persistent_cb.on_change = _validate
 
         def _on_submit(_ev: ft.ControlEvent) -> None:
-            ok, msg, val = validate_route_input(
+            nonlocal submitted
+            if submitted or self._busy_ops > 0:
+                return
+            ok, _msg, val = validate_route_input(
                 dest_field.value or "",
                 nh_field.value or "",
                 iface_dd.value or 0,
@@ -3070,7 +3440,9 @@ class NetworkGUIApp:
             if not ok or val is None:
                 _validate()
                 return
-            self.page.pop_dialog()
+            submitted = True
+            add_btn.disabled = True
+            self._close_dialog(dlg)
             self.page.run_task(
                 self._add_route_task,
                 val.destination,
@@ -3095,13 +3467,14 @@ class NetworkGUIApp:
                         metric_field,
                         persistent_cb,
                         summary_hint,
+                        subnet_warn,
                     ],
                     spacing=12,
                     tight=True,
                 ),
             ),
             actions=[
-                ft.TextButton("Cancelar", on_click=lambda _ev: self.page.pop_dialog()),
+                ft.TextButton("Cancelar", on_click=lambda _ev: self._close_dialog(dlg)),
                 add_btn,
             ],
             actions_alignment=ft.MainAxisAlignment.END,
@@ -3133,11 +3506,12 @@ class NetworkGUIApp:
             self._show_error_dialog("Error al añadir ruta", msg)
 
     def _on_delete_route_clicked(self, route: Route) -> None:
-        if not self._is_admin:
+        if not self._is_admin or self._busy_ops > 0:
             return
 
+        warn_text, dlg_title = classify_route_delete_warning(route)
         body_controls: list[ft.Control] = []
-        if route.is_default:
+        if warn_text:
             body_controls.append(
                 ft.Container(
                     bgcolor=ft.Colors.ERROR_CONTAINER,
@@ -3151,9 +3525,7 @@ class NetworkGUIApp:
                                 size=24,
                             ),
                             ft.Text(
-                                "¡ADVERTENCIA! Estás a punto de eliminar la ruta por defecto (0.0.0.0/0). "
-                                "Esto desconectará el acceso a Internet y a otras redes hasta que vuelvas "
-                                "a crearla o renueves DHCP.",
+                                warn_text,
                                 size=13,
                                 weight=ft.FontWeight.W_600,
                                 color=ft.Colors.ERROR,
@@ -3177,7 +3549,11 @@ class NetworkGUIApp:
                 content=ft.Column(
                     controls=[
                         self._summary_row("Destino", route.destination, mono=True),
-                        self._summary_row("Puerta de enlace", route.next_hop, mono=True),
+                        self._summary_row(
+                            "Puerta de enlace",
+                            "En enlace (0.0.0.0)" if route.next_hop == "0.0.0.0" else route.next_hop,
+                            mono=route.next_hop != "0.0.0.0",
+                        ),
                         self._summary_row(
                             "Interfaz", f"{route.interface_alias} (#{route.interface_index})"
                         ),
@@ -3190,11 +3566,7 @@ class NetworkGUIApp:
         )
 
         self._open_confirm_dialog(
-            title=(
-                "Eliminar ruta por defecto (0.0.0.0/0)"
-                if route.is_default
-                else "Eliminar ruta IPv4"
-            ),
+            title=dlg_title,
             content=ft.Column(body_controls, spacing=12, tight=True),
             confirm_label="Eliminar ruta",
             destructive=True,
@@ -3226,41 +3598,52 @@ class NetworkGUIApp:
             self._show_error_dialog("Error al eliminar ruta", msg)
 
     async def refresh_routes(self, silent: bool = False) -> None:
-        if self._routes_refresh_in_flight or self._closed:
-            return
-        self._routes_refresh_in_flight = True
-        if not silent:
-            self._set_busy(True, "Consultando tabla de rutas IPv4...")
-        try:
-            routes = await asyncio.to_thread(self._provider.list_routes)
-        except Exception as exc:
-            self._routes_refresh_in_flight = False
-            if not silent:
-                self._set_busy(False, f"Error al consultar rutas: {exc}")
-            return
-
-        self._routes_refresh_in_flight = False
         if self._closed:
             return
+        if self._routes_refresh_in_flight:
+            self._routes_refresh_pending = True
+            self._routes_refresh_pending_silent = self._routes_refresh_pending_silent and silent
+            return
 
-        self._routes = routes
-        self._routes_loaded_once = True
-        if not silent:
-            self._timestamp_text.value = (
-                f"Última actualización: {datetime.now().strftime('%H:%M:%S')}"
-            )
-        if self._current_page_key == "routes":
-            self._render_routes_view()
-        elif self._current_page_key == "interfaces":
-            # Actualiza el contador "Rutas de esta interfaz (N)" sin tocar el formulario
-            self._iface_detail_host.content = self._build_interface_detail_card(
-                self._get_selected_interface()
-            )
+        self._routes_refresh_in_flight = True
+        cur_silent = silent
+        try:
+            while not self._closed:
+                self._routes_refresh_pending = False
+                self._routes_refresh_pending_silent = True
+                if not cur_silent:
+                    self._set_busy(True, "Consultando tabla de rutas IPv4...")
+                err_msg = ""
+                try:
+                    routes = await asyncio.to_thread(self._provider.list_routes)
+                    if not self._closed:
+                        self._routes = routes
+                        self._routes_loaded_once = True
+                        if not cur_silent:
+                            self._timestamp_text.value = (
+                                f"Última actualización: {datetime.now().strftime('%H:%M:%S')}"
+                            )
+                        if self._current_page_key == "routes":
+                            self._render_routes_view()
+                        elif self._current_page_key == "interfaces":
+                            self._iface_detail_host.content = self._build_interface_detail_card(
+                                self._get_selected_interface()
+                            )
+                except Exception as exc:
+                    err_msg = f"Error al consultar rutas: {exc}"
+                finally:
+                    if not cur_silent:
+                        self._set_busy(False, err_msg)
+                    elif not self._closed:
+                        self.page.update()
 
-        if silent:
-            self.page.update()
-        else:
-            self._set_busy(False)
+                if self._closed or not self._routes_refresh_pending:
+                    break
+                cur_silent = self._routes_refresh_pending_silent
+        finally:
+            self._routes_refresh_in_flight = False
+            self._routes_refresh_pending = False
+            self._routes_refresh_pending_silent = True
 
     # ------------------------------------------------------------------
     # Vista 5: Puertos abiertos y conexiones activas
@@ -3508,8 +3891,7 @@ class NetworkGUIApp:
             icon=ft.Icons.LAN_OUTLINED,
         )
 
-    async def _open_port_in_browser(self, port: int) -> None:
-        url = f"http://localhost:{port}"
+    async def _open_port_in_browser(self, url: str) -> None:
         try:
             await asyncio.to_thread(webbrowser.open, url)
             self._show_snack(f"Abriendo {url} en el navegador...")
@@ -3517,7 +3899,10 @@ class NetworkGUIApp:
             self._show_error_dialog("Abrir en navegador", f"No se pudo abrir {url}: {exc}")
 
     def _on_kill_port_process_clicked(self, entry: PortEntry) -> None:
-        if entry.pid <= 4 or entry.pid == os.getpid():
+        if self._busy_ops > 0:
+            return
+        protected, _tip = is_entry_protected(entry)
+        if protected:
             return
 
         rows: list[ft.Control] = [
@@ -3565,13 +3950,22 @@ class NetworkGUIApp:
             content=body,
             confirm_label="Terminar proceso",
             destructive=True,
-            on_confirm=lambda: self.page.run_task(self._kill_port_process_task, entry.pid, entry.process_name),
+            on_confirm=lambda: self.page.run_task(
+                self._kill_port_process_task,
+                entry.pid,
+                entry.process_name,
+                entry.create_time,
+            ),
         )
 
-    async def _kill_port_process_task(self, pid: int, process_name: str) -> None:
+    async def _kill_port_process_task(
+        self, pid: int, process_name: str, create_time: Optional[float] = None
+    ) -> None:
         self._set_busy(True, f"Terminando proceso {process_name} (PID {pid})...")
         try:
-            ok, msg = await asyncio.to_thread(self._provider.kill_port_process, pid)
+            ok, msg = await asyncio.to_thread(
+                self._provider.kill_port_process, pid, process_name, create_time
+            )
         except Exception as exc:
             ok, msg = False, str(exc)
         finally:
@@ -3584,9 +3978,10 @@ class NetworkGUIApp:
             self._show_error_dialog("No se pudo terminar el proceso", msg)
 
     def _get_filtered_sorted_ports(self) -> tuple[list[PortEntry], int]:
+        is_established = self._ports_mode == "established"
         source = (
             self._ports_listening
-            if self._ports_mode == "listening"
+            if not is_established
             else self._ports_established
         )
         q = self._ports_search_query.lower()
@@ -3595,7 +3990,7 @@ class NetworkGUIApp:
         for entry in source:
             if self._ports_hide_system and is_system_port(entry):
                 continue
-            if self._ports_mode == "listening":
+            if not is_established:
                 if entry.protocol == "TCP" and not self._ports_filter_tcp:
                     continue
                 if entry.protocol == "UDP" and not self._ports_filter_udp:
@@ -3605,11 +4000,11 @@ class NetworkGUIApp:
                     continue
             if self._ports_filter_localhost and entry.scope != "Solo local":
                 continue
-            if self._ports_filter_dev and not is_dev_port(entry.port):
+            if self._ports_filter_dev and not is_dev_entry(entry, established=is_established):
                 continue
             if q:
                 remote_part = (
-                    f"{entry.remote_address}:{entry.remote_port or ''}"
+                    format_host_port(entry.remote_address, entry.remote_port)
                     if entry.remote_address
                     else ""
                 )
@@ -3702,21 +4097,22 @@ class NetworkGUIApp:
             )
             return
 
-        own_pid = os.getpid()
+        own_pids = get_own_protected_pids()
         busy = self._busy_ops > 0
         rows: list[ft.DataRow] = []
 
         for entry in filtered:
+            entry_is_dev = is_dev_entry(entry, established=not is_listening)
             port_controls: list[ft.Control] = [
                 ft.Text(
                     str(entry.port),
                     font_family=MONO_FONT,
                     size=13,
                     weight=ft.FontWeight.W_700,
-                    color=ft.Colors.PRIMARY if is_dev_port(entry.port) else ft.Colors.ON_SURFACE,
+                    color=ft.Colors.PRIMARY if entry_is_dev else ft.Colors.ON_SURFACE,
                 )
             ]
-            if is_dev_port(entry.port):
+            if entry_is_dev:
                 port_controls.append(
                     _badge_pill(
                         "Dev",
@@ -3753,16 +4149,12 @@ class NetworkGUIApp:
                 ),
             )
 
-            is_protected = entry.pid <= 4 or entry.pid == own_pid
+            is_protected, protected_tip = is_entry_protected(entry, own_pids=own_pids)
             can_kill = (not is_protected) and (not busy)
             kill_tooltip = (
-                "Proceso protegido del sistema"
-                if entry.pid <= 4
-                else (
-                    "No se puede terminar la propia aplicación"
-                    if entry.pid == own_pid
-                    else f"Terminar proceso {entry.process_name} (PID {entry.pid})"
-                )
+                protected_tip
+                if is_protected
+                else f"Terminar proceso {entry.process_name} (PID {entry.pid})"
             )
             kill_btn = ft.IconButton(
                 icon=ft.Icons.STOP_CIRCLE_OUTLINED,
@@ -3788,7 +4180,7 @@ class NetworkGUIApp:
                     ),
                 )
                 addr_cell = ft.Container(
-                    tooltip=f"IPv{entry.ip_version}: {entry.local_address}:{entry.port}",
+                    tooltip=f"IPv{entry.ip_version}: {format_host_port(entry.local_address, entry.port)}",
                     content=ft.Text(
                         entry.local_address,
                         font_family=MONO_FONT,
@@ -3797,14 +4189,14 @@ class NetworkGUIApp:
                 )
                 action_controls: list[ft.Control] = []
                 if entry.protocol == "TCP":
-                    url = f"http://localhost:{entry.port}"
+                    url = build_port_url(entry)
                     action_controls.append(
                         ft.IconButton(
                             icon=ft.Icons.OPEN_IN_NEW,
                             icon_size=18,
                             tooltip=f"Abrir en navegador ({url})",
-                            on_click=lambda _e, p=entry.port: self.page.run_task(
-                                self._open_port_in_browser, p
+                            on_click=lambda _e, u=url: self.page.run_task(
+                                self._open_port_in_browser, u
                             ),
                         )
                     )
@@ -3848,11 +4240,7 @@ class NetworkGUIApp:
                     )
                 )
             else:
-                remote_str = (
-                    f"{entry.remote_address}:{entry.remote_port}"
-                    if entry.remote_port
-                    else (entry.remote_address or "—")
-                )
+                remote_str = format_host_port(entry.remote_address, entry.remote_port)
                 action_controls = [
                     ft.IconButton(
                         icon=ft.Icons.CONTENT_COPY,
@@ -3985,49 +4373,69 @@ class NetworkGUIApp:
         )
 
     async def refresh_ports(self, silent: bool = False) -> None:
-        if self._ports_refresh_in_flight or self._closed:
-            return
-        self._ports_refresh_in_flight = True
-        mode = self._ports_mode
-        if not silent:
-            label = (
-                "Consultando puertos en escucha..."
-                if mode == "listening"
-                else "Consultando conexiones TCP activas..."
-            )
-            self._set_busy(True, label)
-        try:
-            if mode == "listening":
-                entries = await asyncio.to_thread(self._provider.list_listening_ports, True)
-            else:
-                entries = await asyncio.to_thread(self._provider.list_established_connections)
-        except Exception as exc:
-            self._ports_refresh_in_flight = False
-            if not silent:
-                self._set_busy(False, f"Error al consultar puertos: {exc}")
-            return
-
-        self._ports_refresh_in_flight = False
         if self._closed:
             return
+        if self._ports_refresh_in_flight:
+            self._ports_refresh_pending = True
+            self._ports_refresh_pending_silent = self._ports_refresh_pending_silent and silent
+            return
 
-        if mode == "listening":
-            self._ports_listening = entries
-            self._ports_loaded_once = True
-        else:
-            self._ports_established = entries
-            self._ports_established_loaded_once = True
+        self._ports_refresh_in_flight = True
+        cur_silent = silent
+        try:
+            while not self._closed:
+                self._ports_refresh_pending = False
+                self._ports_refresh_pending_silent = True
+                mode = self._ports_mode
+                if not cur_silent:
+                    label = (
+                        "Consultando puertos en escucha..."
+                        if mode == "listening"
+                        else "Consultando conexiones TCP activas..."
+                    )
+                    self._set_busy(True, label)
+                err_msg = ""
+                try:
+                    if mode == "listening":
+                        entries = await asyncio.to_thread(
+                            self._provider.list_listening_ports, True
+                        )
+                    else:
+                        entries = await asyncio.to_thread(
+                            self._provider.list_established_connections
+                        )
+                    if not self._closed:
+                        if mode == "listening":
+                            self._ports_listening = entries
+                            self._ports_loaded_once = True
+                        else:
+                            self._ports_established = entries
+                            self._ports_established_loaded_once = True
+                        self._timestamp_text.value = (
+                            f"Última actualización: {datetime.now().strftime('%H:%M:%S')}"
+                        )
+                except Exception as exc:
+                    err_msg = f"Error al consultar puertos: {exc}"
+                finally:
+                    if not cur_silent:
+                        self._set_busy(False, err_msg)
 
-        self._timestamp_text.value = (
-            f"Última actualización: {datetime.now().strftime('%H:%M:%S')}"
-        )
-        if self._current_page_key == "ports":
-            self._render_ports_view()
+                if self._closed:
+                    break
+                if self._current_page_key == "ports":
+                    self._render_ports_view()
+                    self.page.update()
 
-        if silent:
-            self.page.update()
-        else:
-            self._set_busy(False)
+                if not self._ports_refresh_pending:
+                    break
+                cur_silent = self._ports_refresh_pending_silent
+        finally:
+            self._ports_refresh_in_flight = False
+            self._ports_refresh_pending = False
+            self._ports_refresh_pending_silent = True
+            if not self._closed and self._current_page_key == "ports":
+                self._ports_refresh_btn.disabled = False
+                self.page.update()
 
     # ------------------------------------------------------------------
     # Vista 6: Diagnóstico (Ping desde interfaz + Tracert)
@@ -4437,8 +4845,8 @@ class NetworkGUIApp:
 
         self._render_diag_sparkline(stats.rtts)
 
-    def _render_diag_sparkline(self, rtts: list[Optional[float]]) -> None:
-        samples = rtts[-50:]
+    def _render_diag_sparkline(self, rtts: Iterable[Optional[float]]) -> None:
+        samples = list(rtts)[-50:]
         if not samples:
             self._sparkline_scale_text.value = "Sin muestras"
             self._sparkline_bars_row.controls = []
@@ -4519,9 +4927,23 @@ class NetworkGUIApp:
         self._render_diag_stats(PingStats())
         self.page.update()
 
+    @staticmethod
+    def _parse_diag_int_field(raw_val: Optional[str], default_str: str, min_v: int, max_v: int) -> int:
+        raw = (raw_val if raw_val is not None else default_str).strip()
+        if not raw:
+            raw = default_str
+        if not (raw.isascii() and raw.isdigit()):
+            raise ValueError(f"{min_v}-{max_v}")
+        num = int(raw)
+        if not (min_v <= num <= max_v):
+            raise ValueError(f"{min_v}-{max_v}")
+        return num
+
     def _on_diag_ping_toggle(self, _e: Optional[ft.ControlEvent]) -> None:
         if self._diag_running:
             self._diag_stop_event.set()
+            for ev in list(self._diag_active_events):
+                ev.set()
             self._status_text.value = "Deteniendo diagnóstico..."
             self.page.update()
             return
@@ -4545,31 +4967,41 @@ class NetworkGUIApp:
         self._diag_timeout_field.error = None
 
         try:
-            count = 4 if continuous else int((self._diag_count_field.value or "4").strip())
-            if not continuous and not (1 <= count <= 1000):
-                raise ValueError("1..1000")
+            count = (
+                4
+                if continuous
+                else self._parse_diag_int_field(self._diag_count_field.value, "4", 1, 1000)
+            )
         except ValueError:
-            self._diag_count_field.error = "1-1000"
+            self._diag_count_field.error = "Entero 1-1000"
             self.page.update()
             return
 
         try:
-            size = int((self._diag_size_field.value or "32").strip())
-            if not (0 <= size <= 65500):
-                raise ValueError("0..65500")
+            size = self._parse_diag_int_field(self._diag_size_field.value, "32", 0, 65500)
         except ValueError:
-            self._diag_size_field.error = "0-65500"
+            self._diag_size_field.error = "Entero 0-65500"
             self.page.update()
             return
 
         try:
-            timeout_ms = int((self._diag_timeout_field.value or "1000").strip())
-            if not (100 <= timeout_ms <= 30000):
-                raise ValueError("100..30000")
+            timeout_ms = self._parse_diag_int_field(
+                self._diag_timeout_field.value, "1000", 100, 30000
+            )
         except ValueError:
-            self._diag_timeout_field.error = "100-30000"
+            self._diag_timeout_field.error = "Entero 100-30000"
             self.page.update()
             return
+
+        # Marcar ejecución y deshabilitar controles de forma síncrona antes de lanzar la tarea
+        stop_ev = threading.Event()
+        self._diag_running = True
+        self._diag_mode = "ping"
+        self._diag_stop_event = stop_ev
+        self._diag_active_events.add(stop_ev)
+        self._render_diag_quick_chips()
+        self._update_diag_controls_state()
+        self.page.update()
 
         self.page.run_task(
             self._run_ping_task,
@@ -4580,6 +5012,7 @@ class NetworkGUIApp:
             size,
             timeout_ms,
             continuous,
+            stop_ev,
         )
 
     async def _run_ping_task(
@@ -4591,10 +5024,15 @@ class NetworkGUIApp:
         size: int,
         timeout_ms: int,
         continuous: bool,
+        stop_ev: Optional[threading.Event] = None,
     ) -> None:
-        self._diag_running = True
-        self._diag_mode = "ping"
-        self._diag_stop_event = threading.Event()
+        if stop_ev is None:
+            stop_ev = threading.Event()
+            self._diag_running = True
+            self._diag_mode = "ping"
+            self._diag_stop_event = stop_ev
+            self._diag_active_events.add(stop_ev)
+
         self._diag_console_list.controls = []
         self._render_diag_stats(PingStats())
         mode_desc = "-t (continuo)" if continuous else f"-n {count}"
@@ -4616,7 +5054,10 @@ class NetworkGUIApp:
                 self._append_diag_line(line)
                 self.page.update()
 
-            loop.call_soon_threadsafe(_apply)
+            try:
+                loop.call_soon_threadsafe(_apply)
+            except RuntimeError:
+                pass
 
         def _on_stats(snapshot: PingStats) -> None:
             def _apply() -> None:
@@ -4625,46 +5066,50 @@ class NetworkGUIApp:
                 self._render_diag_stats(snapshot)
                 self.page.update()
 
-            loop.call_soon_threadsafe(_apply)
+            try:
+                loop.call_soon_threadsafe(_apply)
+            except RuntimeError:
+                pass
 
+        final_stats: Optional[PingStats] = None
         try:
-            final_stats = await asyncio.to_thread(
-                self._provider.ping_stream,
-                target,
-                source_ip,
-                count,
-                size,
-                timeout_ms,
-                _on_line,
-                self._diag_stop_event,
-                continuous=continuous,
-                allowed_source_ips=[source_ip],
-                callback_stats=_on_stats,
-            )
-        except Exception as exc:
-            final_stats = PingStats(error=str(exc))
-
-        self._diag_running = False
-        self._diag_mode = None
-        if self._closed:
-            return
-
-        self._render_diag_stats(final_stats)
-        if final_stats.error:
-            self._append_diag_line(f"Error: {final_stats.error}", is_error=True)
-            self._status_text.value = f"Error en ping: {final_stats.error}"
-        elif final_stats.stopped:
-            self._append_diag_line("— Ping detenido por el usuario —", muted=True)
-            self._status_text.value = "Ping detenido."
-        else:
-            self._status_text.value = (
-                f"Ping completado: {final_stats.received}/{final_stats.sent} recibidos "
-                f"({final_stats.loss_pct:.0f}% perdidos)."
-            )
-
-        self._render_diag_quick_chips()
-        self._update_diag_controls_state()
-        self.page.update()
+            try:
+                final_stats = await asyncio.to_thread(
+                    self._provider.ping_stream,
+                    target,
+                    source_ip,
+                    count,
+                    size,
+                    timeout_ms,
+                    _on_line,
+                    stop_ev,
+                    continuous=continuous,
+                    allowed_source_ips=[source_ip],
+                    callback_stats=_on_stats,
+                )
+            except Exception as exc:
+                final_stats = PingStats(error=str(exc))
+        finally:
+            self._diag_active_events.discard(stop_ev)
+            self._diag_running = False
+            self._diag_mode = None
+            if not self._closed:
+                if final_stats is not None:
+                    self._render_diag_stats(final_stats)
+                    if final_stats.error:
+                        self._append_diag_line(f"Error: {final_stats.error}", is_error=True)
+                        self._status_text.value = f"Error en ping: {final_stats.error}"
+                    elif final_stats.stopped:
+                        self._append_diag_line("— Ping detenido por el usuario —", muted=True)
+                        self._status_text.value = "Ping detenido."
+                    else:
+                        self._status_text.value = (
+                            f"Ping completado: {final_stats.received}/{final_stats.sent} recibidos "
+                            f"({final_stats.loss_pct:.0f}% perdidos)."
+                        )
+                self._render_diag_quick_chips()
+                self._update_diag_controls_state()
+                self.page.update()
 
     def _on_diag_tracert_clicked(self, _e: ft.ControlEvent) -> None:
         if self._diag_running:
@@ -4676,22 +5121,42 @@ class NetworkGUIApp:
             self.page.update()
             return
         self._diag_target_field.error = None
+        self._diag_timeout_field.error = None
 
         try:
-            timeout_ms = int((self._diag_timeout_field.value or "1000").strip())
-            if not (100 <= timeout_ms <= 30000):
-                raise ValueError("100..30000")
+            timeout_ms = self._parse_diag_int_field(
+                self._diag_timeout_field.value, "1000", 100, 30000
+            )
         except ValueError:
-            self._diag_timeout_field.error = "100-30000"
+            self._diag_timeout_field.error = "Entero 100-30000"
             self.page.update()
             return
 
-        self.page.run_task(self._run_tracert_task, clean_target, timeout_ms)
-
-    async def _run_tracert_task(self, target: str, timeout_ms: int) -> None:
+        # Marcar ejecución y deshabilitar controles de forma síncrona antes de lanzar la tarea
+        stop_ev = threading.Event()
         self._diag_running = True
         self._diag_mode = "tracert"
-        self._diag_stop_event = threading.Event()
+        self._diag_stop_event = stop_ev
+        self._diag_active_events.add(stop_ev)
+        self._render_diag_quick_chips()
+        self._update_diag_controls_state()
+        self.page.update()
+
+        self.page.run_task(self._run_tracert_task, clean_target, timeout_ms, stop_ev)
+
+    async def _run_tracert_task(
+        self,
+        target: str,
+        timeout_ms: int,
+        stop_ev: Optional[threading.Event] = None,
+    ) -> None:
+        if stop_ev is None:
+            stop_ev = threading.Event()
+            self._diag_running = True
+            self._diag_mode = "tracert"
+            self._diag_stop_event = stop_ev
+            self._diag_active_events.add(stop_ev)
+
         self._diag_console_list.controls = []
         self._append_diag_line(
             f"> tracert -d -w {timeout_ms} {target}  (usa la ruta del sistema)",
@@ -4711,134 +5176,199 @@ class NetworkGUIApp:
                 self._append_diag_line(line)
                 self.page.update()
 
-            loop.call_soon_threadsafe(_apply)
+            try:
+                loop.call_soon_threadsafe(_apply)
+            except RuntimeError:
+                pass
 
+        ok = False
+        msg = ""
         try:
-            ok, msg = await asyncio.to_thread(
-                self._provider.tracert_stream,
-                target,
-                timeout_ms,
-                30,
-                _on_line,
-                self._diag_stop_event,
-            )
-        except Exception as exc:
-            ok, msg = False, str(exc)
-
-        self._diag_running = False
-        self._diag_mode = None
-        if self._closed:
-            return
-
-        self._append_diag_line(f"— {msg} —", muted=ok, is_error=not ok)
-        self._status_text.value = msg
-        self._render_diag_quick_chips()
-        self._update_diag_controls_state()
-        self.page.update()
+            try:
+                ok, msg = await asyncio.to_thread(
+                    self._provider.tracert_stream,
+                    target,
+                    timeout_ms,
+                    30,
+                    _on_line,
+                    stop_ev,
+                )
+            except Exception as exc:
+                ok, msg = False, str(exc)
+        finally:
+            self._diag_active_events.discard(stop_ev)
+            self._diag_running = False
+            self._diag_mode = None
+            if not self._closed:
+                if msg:
+                    self._append_diag_line(f"— {msg} —", muted=ok, is_error=not ok)
+                    self._status_text.value = msg
+                self._render_diag_quick_chips()
+                self._update_diag_controls_state()
+                self.page.update()
 
     # ------------------------------------------------------------------
     # Carga asíncrona de interfaces y Wi-Fi
     # ------------------------------------------------------------------
     async def refresh_interfaces(self, prefill_form: bool = False) -> None:
-        if self._refresh_in_flight or self._closed:
+        if self._closed:
             return
+        if self._refresh_in_flight:
+            self._refresh_pending = True
+            self._refresh_pending_prefill = self._refresh_pending_prefill or prefill_form
+            return
+
         self._refresh_in_flight = True
-        include_virtual = self._show_virtual
-
-        self._set_busy(True, "Consultando interfaces de red...")
+        next_prefill = prefill_form
         try:
-            def _fetch() -> tuple[list[NetInterface], list[NetInterface], bool]:
-                all_ifaces = self._provider.list_interfaces(include_virtual=True)
-                has_wifi = any(i.type == "Wi-Fi" for i in all_ifaces)
-                visible = (
-                    all_ifaces
-                    if include_virtual
-                    else [i for i in all_ifaces if not i.is_virtual]
-                )
-                return all_ifaces, visible, has_wifi
+            while not self._closed:
+                self._refresh_pending = False
+                self._refresh_pending_prefill = False
+                include_virtual = self._show_virtual
+                self._set_busy(True, "Consultando interfaces de red...")
+                err_msg = ""
+                try:
+                    def _fetch() -> tuple[list[NetInterface], list[NetInterface], bool]:
+                        all_ifaces = self._provider.list_interfaces(include_virtual=True)
+                        has_wifi = any(i.type == "Wi-Fi" for i in all_ifaces)
+                        visible = (
+                            all_ifaces
+                            if include_virtual
+                            else [i for i in all_ifaces if not i.is_virtual]
+                        )
+                        return all_ifaces, visible, has_wifi
 
-            all_ifaces, ifaces, has_wifi = await asyncio.to_thread(_fetch)
-        except Exception as exc:
+                    all_ifaces, ifaces, has_wifi = await asyncio.to_thread(_fetch)
+                    if not self._closed:
+                        # Aplicar el último valor de _show_virtual por si cambió durante la consulta
+                        if self._show_virtual != include_virtual:
+                            ifaces = (
+                                all_ifaces
+                                if self._show_virtual
+                                else [i for i in all_ifaces if not i.is_virtual]
+                            )
+                        self._all_interfaces = all_ifaces
+                        self._interfaces = ifaces
+                        wifi_changed = has_wifi != self._has_wifi
+                        self._has_wifi = has_wifi
+                        if wifi_changed:
+                            self._sync_navigation_rail()
+
+                        aliases = [i.alias for i in ifaces]
+                        selection_changed = False
+                        if self._selected_alias not in aliases:
+                            self._selected_alias = aliases[0] if aliases else None
+                            selection_changed = True
+
+                        self._timestamp_text.value = (
+                            f"Última actualización: {datetime.now().strftime('%H:%M:%S')}"
+                        )
+                        self._render_interfaces_view(
+                            prefill_form=(next_prefill or selection_changed)
+                        )
+                        if self._current_page_key == "profiles":
+                            self._render_profiles_page()
+                        elif self._current_page_key == "routes":
+                            self._render_routes_view()
+                        elif self._current_page_key == "ports":
+                            self._render_ports_view()
+                        elif self._current_page_key == "diag":
+                            self._sync_diag_interfaces()
+                except Exception as exc:
+                    err_msg = f"Error al actualizar interfaces: {exc}"
+                finally:
+                    self._set_busy(False, err_msg)
+
+                if self._closed or not self._refresh_pending:
+                    break
+                next_prefill = self._refresh_pending_prefill
+        finally:
             self._refresh_in_flight = False
-            self._set_busy(False, f"Error al actualizar interfaces: {exc}")
-            return
+            self._refresh_pending = False
+            self._refresh_pending_prefill = False
 
-        self._refresh_in_flight = False
+    async def refresh_wifi_profiles(self, auto_refresh: bool = False) -> None:
         if self._closed:
             return
-
-        self._all_interfaces = all_ifaces
-        self._interfaces = ifaces
-        wifi_changed = has_wifi != self._has_wifi
-        self._has_wifi = has_wifi
-        if wifi_changed:
-            self._sync_navigation_rail()
-
-        aliases = [i.alias for i in ifaces]
-        selection_changed = False
-        if self._selected_alias not in aliases:
-            self._selected_alias = aliases[0] if aliases else None
-            selection_changed = True
-
-        self._timestamp_text.value = (
-            f"Última actualización: {datetime.now().strftime('%H:%M:%S')}"
-        )
-        self._render_interfaces_view(prefill_form=(prefill_form or selection_changed))
-        if self._current_page_key == "profiles":
-            self._render_profiles_page()
-        elif self._current_page_key == "routes":
-            self._render_routes_view()
-        elif self._current_page_key == "ports":
-            self._render_ports_view()
-        elif self._current_page_key == "diag":
-            self._sync_diag_interfaces()
-        self._set_busy(False)
-
-    async def refresh_wifi_profiles(self) -> None:
-        if self._closed:
+        if self._wifi_refresh_in_flight:
+            self._wifi_refresh_pending = True
+            self._wifi_refresh_pending_auto = self._wifi_refresh_pending_auto and auto_refresh
             return
-        self._set_busy(True, "Cargando redes Wi-Fi guardadas...")
+
+        self._wifi_refresh_in_flight = True
+        cur_auto = auto_refresh
         try:
-            def _fetch() -> tuple[list[str], set[str]]:
-                profiles = self._provider.list_wifi_profiles()
-                connected = set(self._provider.get_connected_ssids().values())
-                return profiles, connected
+            while not self._closed:
+                self._wifi_refresh_pending = False
+                self._wifi_refresh_pending_auto = True
+                if not cur_auto:
+                    self._set_busy(True, "Cargando redes Wi-Fi guardadas...")
+                err_msg = ""
+                fetched_ok = False
+                profiles: list[str] = []
+                connected: set[str] = set()
+                try:
+                    def _fetch() -> tuple[list[str], set[str]]:
+                        profs = self._provider.list_wifi_profiles()
+                        conn = set(self._provider.get_connected_ssids().values())
+                        return profs, conn
 
-            profiles, connected = await asyncio.to_thread(_fetch)
-        except Exception as exc:
-            self._set_busy(False, f"Error al cargar redes Wi-Fi: {exc}")
-            return
+                    profiles, connected = await asyncio.to_thread(_fetch)
+                    fetched_ok = True
+                    if not self._closed:
+                        prev_order = self._get_filtered_sorted_wifi_names()
+                        self._wifi_profiles = profiles
+                        self._wifi_connected_ssids = connected
+                        self._wifi_loaded_once = True
+                        self._timestamp_text.value = (
+                            f"Última actualización: {datetime.now().strftime('%H:%M:%S')}"
+                        )
 
-        if self._closed:
-            return
+                        if self._selected_wifi_name not in profiles:
+                            self._selected_wifi_name = profiles[0] if profiles else None
+                            self._selected_wifi_details = None
 
-        self._wifi_profiles = profiles
-        self._wifi_connected_ssids = connected
-        self._wifi_loaded_once = True
-        self._timestamp_text.value = (
-            f"Última actualización: {datetime.now().strftime('%H:%M:%S')}"
-        )
+                        new_order = self._get_filtered_sorted_wifi_names()
+                        if cur_auto and new_order == prev_order and self._wifi_card_refs:
+                            for name in new_order:
+                                self._style_wifi_card(name)
+                        else:
+                            self._render_wifi_list()
 
-        if self._selected_wifi_name not in profiles:
-            self._selected_wifi_name = profiles[0] if profiles else None
-            self._selected_wifi_details = None
+                        if self._selected_wifi_name is None:
+                            self._render_wifi_detail(None)
+                except Exception as exc:
+                    err_msg = f"Error al cargar redes Wi-Fi: {exc}"
+                finally:
+                    if not cur_auto:
+                        self._set_busy(False, err_msg)
+                    elif not self._closed:
+                        self.page.update()
 
-        self._render_wifi_list()
-        if self._selected_wifi_name is None:
-            self._render_wifi_detail(None)
-        self._set_busy(False)
+                if fetched_ok and not self._closed:
+                    if self._selected_wifi_name:
+                        await self._load_wifi_details_task(
+                            self._selected_wifi_name,
+                            preserve_if_unchanged=cur_auto,
+                            silent=cur_auto,
+                        )
 
-        if self._selected_wifi_name:
-            await self._load_wifi_details_task(self._selected_wifi_name)
+                    # Prefetch suave del tipo de seguridad (sin claves en texto claro)
+                    if self._wifi_prefetch_task is not None and not self._wifi_prefetch_task.done():
+                        self._wifi_prefetch_task.cancel()
+                    remaining = [p for p in profiles if p not in self._wifi_details_cache][:25]
+                    if remaining and not self._closed:
+                        self._wifi_prefetch_task = self.page.run_task(
+                            self._prefetch_wifi_security_subtitles, remaining
+                        )
 
-        # Prefetch suave del tipo de seguridad para las tarjetas visibles
-        if self._wifi_prefetch_task is not None and not self._wifi_prefetch_task.done():
-            self._wifi_prefetch_task.cancel()
-        remaining = [p for p in profiles if p not in self._wifi_details_cache][:25]
-        if remaining and not self._closed:
-            self._wifi_prefetch_task = self.page.run_task(
-                self._prefetch_wifi_security_subtitles, remaining
-            )
+                if self._closed or not self._wifi_refresh_pending:
+                    break
+                cur_auto = self._wifi_refresh_pending_auto
+        finally:
+            self._wifi_refresh_in_flight = False
+            self._wifi_refresh_pending = False
+            self._wifi_refresh_pending_auto = True
 
     # ------------------------------------------------------------------
     # Controles del AppBar y auto-actualización
@@ -4849,24 +5379,46 @@ class NetworkGUIApp:
 
     def _on_toggle_auto_refresh(self, e: ft.ControlEvent) -> None:
         self._auto_refresh_enabled = bool(e.control.value)
-        if self._auto_refresh_task is not None:
-            self._auto_refresh_task.cancel()
-            self._auto_refresh_task = None
+        self._auto_refresh_gen += 1
+        if self._auto_refresh_stop_event is not None:
+            self._auto_refresh_stop_event.set()
+            self._auto_refresh_stop_event = None
         if self._auto_refresh_enabled:
-            self._auto_refresh_task = self.page.run_task(self._auto_refresh_loop)
+            stop_ev = asyncio.Event()
+            self._auto_refresh_stop_event = stop_ev
+            self._auto_refresh_task = self.page.run_task(
+                self._auto_refresh_loop, self._auto_refresh_gen, stop_ev
+            )
 
-    async def _auto_refresh_loop(self) -> None:
+    async def _auto_refresh_loop(self, gen: int, stop_ev: asyncio.Event) -> None:
         try:
-            while self._auto_refresh_enabled and not self._closed:
-                await asyncio.sleep(5)
-                if not self._auto_refresh_enabled or self._closed:
+            while (
+                self._auto_refresh_enabled
+                and not self._closed
+                and gen == self._auto_refresh_gen
+                and not stop_ev.is_set()
+            ):
+                try:
+                    await asyncio.wait_for(stop_ev.wait(), timeout=5.0)
+                    break
+                except asyncio.TimeoutError:
+                    pass
+                if (
+                    not self._auto_refresh_enabled
+                    or self._closed
+                    or gen != self._auto_refresh_gen
+                    or stop_ev.is_set()
+                ):
                     break
                 if self._current_page_key == "wifi" and self._has_wifi:
-                    await self.refresh_wifi_profiles()
+                    if not self._wifi_refresh_in_flight:
+                        await self.refresh_wifi_profiles(auto_refresh=True)
                 elif self._current_page_key == "routes":
-                    await self.refresh_routes()
+                    if not self._routes_refresh_in_flight:
+                        await self.refresh_routes(silent=True)
                 elif self._current_page_key == "ports":
-                    await self.refresh_ports(silent=True)
+                    if not self._ports_refresh_in_flight:
+                        await self.refresh_ports(silent=True)
                 elif self._current_page_key == "diag":
                     if not self._diag_running and not self._refresh_in_flight:
                         await self.refresh_interfaces(prefill_form=False)
@@ -4877,24 +5429,30 @@ class NetworkGUIApp:
 
     def _on_manual_refresh(self, _e: ft.ControlEvent) -> None:
         if self._current_page_key == "wifi" and self._has_wifi:
-            self.page.run_task(self.refresh_wifi_profiles)
+            self.page.run_task(self.refresh_wifi_profiles, False)
         elif self._current_page_key == "routes":
-            self.page.run_task(self.refresh_routes)
+            self.page.run_task(self.refresh_routes, False)
         elif self._current_page_key == "ports":
-            self.page.run_task(self.refresh_ports)
+            self.page.run_task(self.refresh_ports, False)
         else:
             self.page.run_task(self.refresh_interfaces, not self._form_dirty)
 
     async def _on_restart_as_admin(self, _e: ft.ControlEvent) -> None:
-        ok, msg = await asyncio.to_thread(self._provider.restart_as_admin)
-        if ok:
-            if self._demo_mode:
-                self._show_snack(msg)
-                return
-            self._on_page_close()
-            await self.page.window.close()
-        else:
-            self._show_error_dialog("Elevación de permisos (UAC)", msg)
+        if self._elevating or self._closed:
+            return
+        self._elevating = True
+        try:
+            ok, msg = await asyncio.to_thread(self._provider.restart_as_admin)
+            if ok:
+                if self._demo_mode:
+                    self._show_snack(msg)
+                    return
+                self._on_page_close()
+                await self.page.window.close()
+            else:
+                self._show_error_dialog("Elevación de permisos (UAC)", msg)
+        finally:
+            self._elevating = False
 
     # ------------------------------------------------------------------
     # Utilidades de UI: ocupado, portapapeles, SnackBar y AlertDialog
@@ -4914,6 +5472,7 @@ class NetworkGUIApp:
                 self._status_text.value = message
 
         self._update_form_state()
+        self._update_wifi_action_buttons()
         self._add_route_fab.disabled = (not self._is_admin) or (self._busy_ops > 0)
         if self._current_page_key == "profiles":
             self._render_profiles_page()
@@ -4923,6 +5482,199 @@ class NetworkGUIApp:
             self._render_ports_view()
         if not self._closed:
             self.page.update()
+
+    # ------------------------------------------------------------------
+    # Actualizaciones
+    # ------------------------------------------------------------------
+    async def check_for_updates(self, manual: bool = False) -> None:
+        if self._demo_mode:
+            if manual:
+                self._show_snack("Modo demo: la búsqueda de actualizaciones está desactivada.")
+            return
+        try:
+            info = await asyncio.to_thread(updater.check_for_update)
+        except Exception as exc:
+            if manual and not self._closed:
+                self._show_error_dialog(
+                    "Actualizaciones",
+                    f"No se pudo consultar GitHub para buscar actualizaciones.\n\n{exc}",
+                )
+            return
+        if self._closed:
+            return
+        if info is None:
+            if manual:
+                self._show_snack(f"Ya tienes la última versión (v{__version__}).")
+            return
+        self._update_info = info
+        self._update_text.value = (
+            f"Nueva versión disponible: v{info.version} (tienes v{__version__})"
+        )
+        self._update_btn.content = "Actualizar ahora" if updater.is_frozen() else "Descargar"
+        self._update_banner.visible = True
+        self.page.update()
+
+    async def _open_external_url(self, url: str) -> None:
+        try:
+            await asyncio.to_thread(webbrowser.open, url)
+        except Exception as exc:
+            self._show_error_dialog("Navegador", f"No se pudo abrir {url}: {exc}")
+
+    def _on_dismiss_update_banner(self, _e: ft.ControlEvent) -> None:
+        if self._update_in_progress:
+            return
+        self._update_banner.visible = False
+        self.page.update()
+
+    def _on_open_release_notes(self, _e: ft.ControlEvent) -> None:
+        url = self._update_info.notes_url if self._update_info else updater.RELEASES_PAGE_URL
+        self.page.run_task(self._open_external_url, url)
+
+    def _on_update_now(self, _e: ft.ControlEvent) -> None:
+        info = self._update_info
+        if info is None or self._update_in_progress:
+            return
+        if not updater.is_frozen():
+            # Ejecutando desde el código fuente: solo abrir la página de la release.
+            self.page.run_task(self._open_external_url, info.notes_url)
+            return
+        self._open_confirm_dialog(
+            f"Actualizar a v{info.version}",
+            ft.Text(
+                "Se descargará la nueva versión desde GitHub, se verificará su firma "
+                "SHA-256 y NetworkGUI se reiniciará automáticamente.\n\n"
+                "Si algo falla, se mantiene la versión actual.",
+                size=13,
+            ),
+            "Actualizar",
+            lambda: self.page.run_task(self._run_update_task, info),
+        )
+
+    async def _run_update_task(self, info: updater.UpdateInfo) -> None:
+        if self._update_in_progress:
+            return
+        self._update_in_progress = True
+        self._update_btn.disabled = True
+        self._update_progress.visible = True
+        self._update_progress.value = None
+        self._update_text.value = f"Descargando v{info.version}..."
+        self.page.update()
+        loop = asyncio.get_running_loop()
+        last_pct = -1
+
+        def _progress(done: int, total: int) -> None:
+            nonlocal last_pct
+            if total <= 0:
+                return
+            pct = int(done * 100 / total)
+            if pct == last_pct:
+                return
+            last_pct = pct
+
+            def _apply() -> None:
+                if self._closed:
+                    return
+                self._update_progress.value = pct / 100
+                self._update_text.value = f"Descargando v{info.version}... {pct}%"
+                self.page.update()
+
+            try:
+                loop.call_soon_threadsafe(_apply)
+            except RuntimeError:
+                pass
+
+        try:
+            new_exe = await asyncio.to_thread(updater.download_and_install, info, _progress)
+        except Exception as exc:
+            self._update_in_progress = False
+            self._update_btn.disabled = False
+            self._update_progress.visible = False
+            self._update_text.value = (
+                f"Nueva versión disponible: v{info.version} (tienes v{__version__})"
+            )
+            self.page.update()
+            self._show_error_dialog(
+                "No se pudo actualizar",
+                f"{exc}\n\nLa versión actual sigue instalada. También puedes descargar "
+                f"la nueva manualmente desde:\n{info.notes_url}",
+            )
+            return
+        self._update_text.value = f"v{info.version} instalada. Reiniciando..."
+        self.page.update()
+        self._on_page_close()
+        await asyncio.sleep(0.4)
+        updater.launch_and_exit(new_exe)
+
+    def _on_open_about_dialog(self, _e: ft.ControlEvent) -> None:
+        if self._closed:
+            return
+        auto_switch = ft.Switch(
+            label="Buscar actualizaciones al iniciar",
+            value=updater.is_auto_check_enabled(),
+            disabled=self._demo_mode,
+        )
+
+        def _on_auto_change(ev: ft.ControlEvent) -> None:
+            try:
+                updater.set_auto_check_enabled(bool(ev.control.value))
+            except Exception as exc:
+                self._show_error_dialog("Ajustes", f"No se pudo guardar el ajuste: {exc}")
+
+        auto_switch.on_change = _on_auto_change
+
+        def _check_now(_ev: ft.ControlEvent) -> None:
+            self._close_dialog(dlg)
+            self.page.run_task(self.check_for_updates, True)
+
+        dlg = ft.AlertDialog(
+            modal=True,
+            title=ft.Text(f"{__app_name__} v{__version__}"),
+            content=ft.Container(
+                width=420,
+                content=ft.Column(
+                    controls=[
+                        ft.Text(
+                            "Panel de red para Windows: IP estática/DHCP, Wi-Fi guardadas, "
+                            "rutas, puertos abiertos y diagnóstico.",
+                            size=13,
+                        ),
+                        ft.Text(
+                            "La búsqueda de actualizaciones solo consulta la última versión "
+                            "publicada en GitHub; no envía datos de tu equipo.",
+                            size=12,
+                            color=ft.Colors.ON_SURFACE_VARIANT,
+                        ),
+                        auto_switch,
+                    ],
+                    tight=True,
+                    spacing=12,
+                ),
+            ),
+            actions=[],
+            actions_alignment=ft.MainAxisAlignment.END,
+        )
+        dlg.actions = [
+            ft.TextButton(
+                "Ver en GitHub",
+                on_click=lambda _ev: self.page.run_task(
+                    self._open_external_url, f"https://github.com/{updater.REPO}"
+                ),
+            ),
+            ft.OutlinedButton("Buscar actualizaciones", on_click=_check_now),
+            ft.FilledButton("Cerrar", on_click=lambda _ev: self._close_dialog(dlg)),
+        ]
+        self.page.show_dialog(dlg)
+
+    def _close_dialog(self, dlg: ft.DialogControl) -> None:
+        """Cierra explícitamente un diálogo concreto sin afectar SnackBars en la pila."""
+        if self._closed:
+            return
+        if getattr(dlg, "open", False):
+            dlg.open = False
+            try:
+                dlg.update()
+            except Exception:
+                self.page.update()
 
     async def _copy_to_clipboard(self, value: str, feedback: str) -> None:
         try:
@@ -4958,11 +5710,12 @@ class NetworkGUIApp:
                     tight=True,
                 ),
             ),
-            actions=[
-                ft.FilledButton("Aceptar", on_click=lambda _e: self.page.pop_dialog()),
-            ],
+            actions=[],
             actions_alignment=ft.MainAxisAlignment.END,
         )
+        dlg.actions = [
+            ft.FilledButton("Aceptar", on_click=lambda _e: self._close_dialog(dlg)),
+        ]
         self.page.show_dialog(dlg)
 
     def _open_confirm_dialog(
@@ -4977,8 +5730,15 @@ class NetworkGUIApp:
         if self._closed:
             return
 
+        submitted = False
+
         def _confirm(_e: ft.ControlEvent) -> None:
-            self.page.pop_dialog()
+            nonlocal submitted
+            if submitted:
+                return
+            submitted = True
+            confirm_btn.disabled = True
+            self._close_dialog(dlg)
             on_confirm()
 
         confirm_btn = ft.FilledButton(
@@ -4997,12 +5757,13 @@ class NetworkGUIApp:
             modal=True,
             title=ft.Text(title),
             content=ft.Container(width=440, content=content),
-            actions=[
-                ft.TextButton("Cancelar", on_click=lambda _e: self.page.pop_dialog()),
-                confirm_btn,
-            ],
+            actions=[],
             actions_alignment=ft.MainAxisAlignment.END,
         )
+        dlg.actions = [
+            ft.TextButton("Cancelar", on_click=lambda _e: self._close_dialog(dlg)),
+            confirm_btn,
+        ]
         self.page.show_dialog(dlg)
 
 
@@ -5065,9 +5826,12 @@ async def _flet_main(page: ft.Page) -> None:
     else:
         # Precarga silenciosa de rutas para mostrar el contador en la ficha de interfaz
         page.run_task(app.refresh_routes, True)
+        if updater.is_auto_check_enabled():
+            page.run_task(app.check_for_updates, False)
 
 
 def main() -> None:
+    updater.cleanup_old_executable()
     _set_windows_app_user_model_id()
     ft.run(_flet_main, name=__app_name__, assets_dir=_resource_path("assets"))
 

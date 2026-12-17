@@ -28,6 +28,7 @@ from networkgui.netconfig import (
 from networkgui.netinfo import NetInterface, list_interfaces as real_list_interfaces
 from networkgui.ports import (
     PortEntry,
+    check_process_protection,
     classify_scope,
     kill_process as real_kill_process,
     list_established_connections as real_list_established_connections,
@@ -71,8 +72,8 @@ class DataProvider:
     list_interfaces: Callable[[bool], list[NetInterface]]
     set_dhcp: Callable[..., tuple[bool, str]]
     set_static: Callable[..., tuple[bool, str]]
-    renew_dhcp: Callable[[str], tuple[bool, str]]
-    release_dhcp: Callable[[str], tuple[bool, str]]
+    renew_dhcp: Callable[..., tuple[bool, str]]
+    release_dhcp: Callable[..., tuple[bool, str]]
     load_ip_profiles: Callable[[], dict[str, NetworkProfile]]
     save_ip_profile: Callable[[NetworkProfile], None]
     delete_ip_profile: Callable[[str], bool]
@@ -81,14 +82,14 @@ class DataProvider:
     delete_route: Callable[..., tuple[bool, str]]
     list_listening_ports: Callable[[bool], list[PortEntry]]
     list_established_connections: Callable[[], list[PortEntry]]
-    kill_port_process: Callable[[int], tuple[bool, str]]
+    kill_port_process: Callable[..., tuple[bool, str]]
     ping_stream: Callable[..., PingStats]
     tracert_stream: Callable[..., tuple[bool, str]]
     list_wifi_profiles: Callable[[], list[str]]
     get_connected_ssids: Callable[[], dict[str, str]]
     get_wifi_profile_details: Callable[..., WifiProfileDetails]
-    connect_wifi_profile: Callable[[str], tuple[bool, str]]
-    delete_wifi_profile: Callable[[str], tuple[bool, str]]
+    connect_wifi_profile: Callable[..., tuple[bool, str]]
+    delete_wifi_profile: Callable[..., tuple[bool, str]]
 
 
 # ----------------------------------------------------------------------
@@ -189,12 +190,12 @@ def _demo_set_static(
     return True, f'Interfaz "{alias}" configurada con IP estática {cfg.ip}/{cfg.prefix} (demo).'
 
 
-def _demo_renew_dhcp(alias: str) -> tuple[bool, str]:
-    return True, f'Concesión DHCP renovada en "{alias}" (demo).'
+def _demo_renew_dhcp(alias: str, index: int = 0) -> tuple[bool, str]:
+    return True, f'Concesión DHCP renovada correctamente en "{alias}" (demo).'
 
 
-def _demo_release_dhcp(alias: str) -> tuple[bool, str]:
-    return True, f'Concesión DHCP liberada en "{alias}" (demo).'
+def _demo_release_dhcp(alias: str, index: int = 0) -> tuple[bool, str]:
+    return True, f'Concesión DHCP liberada correctamente en "{alias}" (demo).'
 
 
 def _demo_load_ip_profiles() -> dict[str, NetworkProfile]:
@@ -382,6 +383,7 @@ def _mk_port(
     remote_port: Optional[int] = None,
 ) -> PortEntry:
     scope, ip_ver = classify_scope(local_address)
+    protected, reason = check_process_protection(pid, process_name, elevated=True)
     return PortEntry(
         protocol=protocol,
         local_address=local_address,
@@ -394,6 +396,8 @@ def _mk_port(
         ip_version=ip_ver,
         remote_address=remote_address,
         remote_port=remote_port,
+        is_protected=protected,
+        protected_reason=reason,
     )
 
 
@@ -431,8 +435,18 @@ def _demo_list_established_connections() -> list[PortEntry]:
     return rows
 
 
-def _demo_kill_process(pid: int) -> tuple[bool, str]:
-    return True, f"Proceso PID {pid} terminado correctamente (demo)."
+def _demo_kill_process(
+    pid: int,
+    expected_name: str = "",
+    expected_create_time: Optional[float] = None,
+) -> tuple[bool, str]:
+    protected, _reason = check_process_protection(pid, expected_name, elevated=True)
+    if protected:
+        return (
+            False,
+            f"No se permite terminar el proceso protegido del sistema {expected_name or pid} (PID {pid}).",
+        )
+    return True, f"Proceso {expected_name or f'PID {pid}'} (PID {pid}) terminado correctamente (demo)."
 
 
 _DEMO_WIFI_DATA: dict[str, WifiProfileDetails] = {
@@ -504,6 +518,9 @@ def _demo_get_connected_ssids() -> dict[str, str]:
 def _demo_get_wifi_profile_details(
     name: str,
     connected_ssids: Optional[set[str]] = None,
+    *,
+    include_key: bool = True,
+    interface_guid: Optional[str] = None,
 ) -> WifiProfileDetails:
     base = _DEMO_WIFI_DATA.get(name)
     if base is None:
@@ -515,6 +532,7 @@ def _demo_get_wifi_profile_details(
             connection_mode="Desconocido",
             password=None,
             connected=bool(connected_ssids and name in connected_ssids),
+            interface_guid=interface_guid,
         )
     connected = base.connected
     if connected_ssids is not None:
@@ -525,16 +543,29 @@ def _demo_get_wifi_profile_details(
         authentication=base.authentication,
         cipher=base.cipher,
         connection_mode=base.connection_mode,
-        password=base.password,
+        password=base.password if include_key else None,
         connected=connected,
+        interface_guid=base.interface_guid or interface_guid or "{DEMO-WIFI-INTERFACE}",
+        interface_name=base.interface_name or "Wi-Fi",
+        is_group_policy=base.is_group_policy,
     )
 
 
-def _demo_connect_wifi_profile(name: str) -> tuple[bool, str]:
+def _demo_connect_wifi_profile(
+    name: str, interface_guid: Optional[str] = None
+) -> tuple[bool, str]:
     return True, f'Solicitud de conexión enviada para "{name}" (demo).'
 
 
-def _demo_delete_wifi_profile(name: str) -> tuple[bool, str]:
+def _demo_delete_wifi_profile(
+    name: str, interface_guid: Optional[str] = None
+) -> tuple[bool, str]:
+    base = _DEMO_WIFI_DATA.get(name)
+    if base is not None and base.is_group_policy:
+        return (
+            False,
+            f'El perfil "{name}" está administrado por Directiva de Grupo (solo lectura) y no se puede eliminar.',
+        )
     return True, f'Perfil "{name}" eliminado correctamente (demo).'
 
 

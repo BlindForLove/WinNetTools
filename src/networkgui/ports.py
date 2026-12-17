@@ -1,4 +1,4 @@
-"""Consulta de puertos abiertos, conexiones activas y gestión de procesos en Windows."""
+"""Consulta de puertos abiertos, conexiones activas y gestión protegida de procesos en Windows."""
 
 from __future__ import annotations
 
@@ -7,12 +7,14 @@ import json
 import os
 import socket
 import subprocess
+import sys
 from dataclasses import dataclass
 from typing import Any, Optional
 
 import psutil
 
-from networkgui.wifi import decode_console_bytes
+from networkgui.netconfig import is_admin
+from networkgui.syspaths import powershell_exe, safe_subprocess_cwd
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -38,15 +40,75 @@ DEV_PORTS: frozenset[int] = frozenset(
     ]
 )
 
+# Procesos críticos del sistema protegidos contra terminación (explorer.exe permitido)
+PROTECTED_PROCESS_NAMES: frozenset[str] = frozenset(
+    {
+        "system",
+        "system idle process",
+        "idle",
+        "registry",
+        "secure system",
+        "smss.exe",
+        "csrss.exe",
+        "wininit.exe",
+        "winlogon.exe",
+        "services.exe",
+        "lsass.exe",
+        "lsaiso.exe",
+        "svchost.exe",
+        "dwm.exe",
+        "fontdrvhost.exe",
+        "memory compression",
+        "spoolsv.exe",
+        "msmpeng.exe",
+        "sihost.exe",
+    }
+)
+
+_PROTECTED_PROCESS_STEMS: frozenset[str] = frozenset(
+    n[:-4] if n.endswith(".exe") else n for n in PROTECTED_PROCESS_NAMES
+)
+
+# Cuentas de servicio del sistema Windows (en inglés y localización en español)
+_PROTECTED_USERNAMES: frozenset[str] = frozenset(
+    {
+        "nt authority\\system",
+        "nt authority\\local service",
+        "nt authority\\network service",
+        "nt authority\\sistema",
+        "nt authority\\servicio local",
+        "nt authority\\servicio de red",
+        "autoridad nt\\system",
+        "autoridad nt\\sistema",
+        "autoridad nt\\local service",
+        "autoridad nt\\servicio local",
+        "autoridad nt\\network service",
+        "autoridad nt\\servicio de red",
+    }
+)
+
+# Nombres ocultados por el filtro "Ocultar sistema"
 SYSTEM_PROCESS_NAMES: frozenset[str] = frozenset(
     {
         "svchost",
         "system",
         "system idle process",
         "idle",
-        "lsass",
+        "registry",
+        "secure system",
+        "smss",
+        "csrss",
         "wininit",
+        "winlogon",
         "services",
+        "lsass",
+        "lsaiso",
+        "dwm",
+        "fontdrvhost",
+        "memory compression",
+        "spoolsv",
+        "msmpeng",
+        "sihost",
     }
 )
 
@@ -163,6 +225,17 @@ class PortEntry:
     ip_version: int  # 4 | 6
     remote_address: str = ""
     remote_port: Optional[int] = None
+    create_time: Optional[float] = None
+    username: str = ""
+    is_protected: bool = False
+    protected_reason: str = ""
+
+
+def _normalize_proc_stem(name: str) -> str:
+    low = (name or "").strip().lower()
+    if low.endswith(".exe"):
+        return low[:-4]
+    return low
 
 
 def is_dev_port(port: int) -> bool:
@@ -170,14 +243,125 @@ def is_dev_port(port: int) -> bool:
     return int(port) in DEV_PORTS
 
 
+def is_dev_entry(entry: PortEntry, *, established: bool = False) -> bool:
+    """Devuelve True si el puerto local (o remoto en conexiones activas) es de desarrollo."""
+    if is_dev_port(entry.port):
+        return True
+    if established and entry.remote_port is not None and is_dev_port(entry.remote_port):
+        return True
+    return False
+
+
+def is_protected_process_name(name: str) -> bool:
+    """Devuelve True si el nombre corresponde a un proceso crítico protegido de Windows."""
+    stem = _normalize_proc_stem(name)
+    return bool(stem) and stem in _PROTECTED_PROCESS_STEMS
+
+
+def is_protected_username(username: Optional[str]) -> bool:
+    """Devuelve True si la cuenta propietaria es SYSTEM, LOCAL SERVICE o NETWORK SERVICE."""
+    if not username:
+        return False
+    return username.strip().lower() in _PROTECTED_USERNAMES
+
+
 def is_system_port(entry: PortEntry) -> bool:
     """Devuelve True si el puerto pertenece a un proceso de sistema de Windows."""
-    if entry.pid in (0, 4):
+    if entry.pid <= 4:
         return True
-    name = (entry.process_name or "").strip().lower()
-    if name.endswith(".exe"):
-        name = name[:-4]
-    return name in SYSTEM_PROCESS_NAMES
+    return _normalize_proc_stem(entry.process_name) in SYSTEM_PROCESS_NAMES
+
+
+def get_own_protected_pids() -> set[int]:
+    """Devuelve PID propio, procesos hijos (ej. flet.exe) y PID padre (bootloader PyInstaller si frozen)."""
+    own_pid = os.getpid()
+    pids: set[int] = {own_pid}
+    if getattr(sys, "frozen", False):
+        ppid = os.getppid()
+        if ppid > 0:
+            pids.add(ppid)
+    try:
+        for child in psutil.Process(own_pid).children(recursive=True):
+            pids.add(child.pid)
+    except Exception:
+        pass
+    return pids
+
+
+def check_process_protection(
+    pid: int,
+    process_name: str = "",
+    *,
+    username: Optional[str] = None,
+    username_access_denied: bool = False,
+    elevated: Optional[bool] = None,
+    own_pids: Optional[set[int]] = None,
+) -> tuple[bool, str]:
+    """
+    Evalúa si un proceso está protegido contra terminación.
+    Devuelve (esta_protegido, razon_en_espanol).
+    """
+    if pid <= 4:
+        return True, "Proceso protegido del sistema"
+
+    app_pids = get_own_protected_pids() if own_pids is None else own_pids
+    if pid in app_pids:
+        return True, "Proceso protegido del sistema"
+
+    if is_protected_process_name(process_name):
+        return True, "Proceso protegido del sistema"
+
+    if is_protected_username(username):
+        return True, "Proceso protegido del sistema"
+
+    if username_access_denied:
+        is_elev = is_admin() if elevated is None else elevated
+        if is_elev:
+            return True, "Proceso protegido del sistema"
+
+    return False, ""
+
+
+def is_entry_protected(
+    entry: PortEntry,
+    *,
+    own_pids: Optional[set[int]] = None,
+) -> tuple[bool, str]:
+    """Determina si una fila PortEntry tiene prohibido terminar el proceso desde la UI."""
+    if entry.is_protected:
+        return True, entry.protected_reason or "Proceso protegido del sistema"
+    return check_process_protection(
+        entry.pid,
+        entry.process_name,
+        username=entry.username or None,
+        own_pids=own_pids,
+    )
+
+
+def format_host_port(address: str, port: Optional[int] = None) -> str:
+    """Formatea host:puerto encerrando direcciones IPv6 entre corchetes."""
+    addr = (address or "").strip()
+    if not addr:
+        return "—"
+    is_ipv6 = ":" in addr and not (addr.startswith("[") and addr.endswith("]"))
+    if port is not None and port > 0:
+        return f"[{addr}]:{port}" if is_ipv6 else f"{addr}:{port}"
+    return addr
+
+
+def build_port_url(entry: PortEntry) -> str:
+    """
+    Construye la URL para abrir/copiar desde un puerto TCP en escucha.
+    Usa https para 443/8443 y la dirección enlazada (entre corchetes si es IPv6)
+    cuando el alcance es 'Interfaz específica'.
+    """
+    scheme = "https" if entry.port in (443, 8443) else "http"
+    if entry.scope == "Interfaz específica" and (entry.local_address or "").strip():
+        clean_addr = entry.local_address.split("%", 1)[0].strip()
+        host = f"[{clean_addr}]" if (":" in clean_addr and not clean_addr.startswith("[")) else clean_addr
+    else:
+        host = "localhost"
+    return f"{scheme}://{host}:{entry.port}"
 
 
 def classify_scope(address: str) -> tuple[str, int]:
@@ -242,10 +426,57 @@ def _resolve_process_info(pid: int, raw_name: str, raw_path: str) -> tuple[str, 
     return f"PID {pid}", path
 
 
+def _enrich_entries_with_process_meta(entries: list[PortEntry]) -> None:
+    """Rellena create_time, username y protección por PID único usando psutil."""
+    elevated = is_admin()
+    own_pids = get_own_protected_pids()
+    # pid -> (create_time, username, username_access_denied)
+    meta_cache: dict[int, tuple[Optional[float], str, bool]] = {}
+
+    for entry in entries:
+        pid = entry.pid
+        if pid not in meta_cache:
+            if pid <= 4:
+                meta_cache[pid] = (None, "", False)
+            else:
+                ct: Optional[float] = None
+                user = ""
+                user_denied = False
+                try:
+                    proc = psutil.Process(pid)
+                    try:
+                        ct = float(proc.create_time())
+                    except (psutil.AccessDenied, psutil.NoSuchProcess, OSError):
+                        ct = None
+                    try:
+                        user = proc.username() or ""
+                    except psutil.AccessDenied:
+                        user_denied = True
+                    except (psutil.NoSuchProcess, OSError):
+                        pass
+                except (psutil.NoSuchProcess, psutil.AccessDenied, ValueError, OSError):
+                    pass
+                meta_cache[pid] = (ct, user, user_denied)
+
+        ct, user, user_denied = meta_cache[pid]
+        entry.create_time = ct
+        entry.username = user
+        protected, reason = check_process_protection(
+            pid,
+            entry.process_name,
+            username=user or None,
+            username_access_denied=user_denied,
+            elevated=elevated,
+            own_pids=own_pids,
+        )
+        entry.is_protected = protected
+        entry.protected_reason = reason
+
+
 def _run_powershell_json(script: str, timeout: int = 20) -> dict[str, Any]:
-    """Ejecuta un script de PowerShell sin ventana de consola y parsea su JSON."""
+    """Ejecuta un script de PowerShell sin ventana de consola y decodifica UTF-8 directamente."""
     cmd = [
-        "powershell.exe",
+        powershell_exe(),
         "-NoProfile",
         "-NonInteractive",
         "-ExecutionPolicy",
@@ -256,13 +487,16 @@ def _run_powershell_json(script: str, timeout: int = 20) -> dict[str, Any]:
     proc = subprocess.run(
         cmd,
         capture_output=True,
-        text=False,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
         shell=False,
+        cwd=safe_subprocess_cwd(),
         timeout=timeout,
         creationflags=CREATE_NO_WINDOW,
     )
-    stdout = decode_console_bytes(proc.stdout or b"").strip()
-    stderr = decode_console_bytes(proc.stderr or b"").strip()
+    stdout = (proc.stdout or "").strip()
+    stderr = (proc.stderr or "").strip()
 
     if proc.returncode != 0 and not stdout:
         raise RuntimeError(stderr or f"PowerShell finalizó con código {proc.returncode}.")
@@ -359,6 +593,7 @@ def _list_listening_ports_psutil(include_udp: bool = True) -> list[PortEntry]:
             )
         )
 
+    _enrich_entries_with_process_meta(entries)
     entries.sort(key=lambda e: (e.port, e.protocol, e.local_address, e.pid))
     return entries
 
@@ -427,6 +662,7 @@ def list_listening_ports(include_udp: bool = True) -> list[PortEntry]:
             )
         )
 
+    _enrich_entries_with_process_meta(entries)
     entries.sort(key=lambda e: (e.port, e.protocol, e.local_address, e.pid))
     return entries
 
@@ -472,6 +708,7 @@ def _list_established_psutil() -> list[PortEntry]:
             )
         )
 
+    _enrich_entries_with_process_meta(entries)
     entries.sort(key=lambda e: (e.port, e.remote_address, e.remote_port or 0, e.pid))
     return entries
 
@@ -531,30 +768,50 @@ def list_established_connections() -> list[PortEntry]:
             )
         )
 
+    _enrich_entries_with_process_meta(entries)
     entries.sort(key=lambda e: (e.port, e.remote_address, e.remote_port or 0, e.pid))
     return entries
 
 
-def kill_process(pid: int) -> tuple[bool, str]:
-    """Finaliza un proceso por PID (terminate -> espera 3s -> kill). Protege PID <= 4 y el propio."""
+def _names_match(expected_name: str, actual_name: str) -> bool:
+    exp = _normalize_proc_stem(expected_name)
+    act = _normalize_proc_stem(actual_name)
+    return bool(exp) and bool(act) and exp == act
+
+
+def kill_process(
+    pid: int,
+    expected_name: str,
+    expected_create_time: Optional[float] = None,
+) -> tuple[bool, str]:
+    """
+    Finaliza un proceso por PID verificando nombre, create_time y protecciones críticas.
+    Rechaza PIDs <= 4, propio proceso/hijos/bootloader, procesos críticos del sistema y
+    cuentas SYSTEM / LOCAL SERVICE / NETWORK SERVICE.
+    """
+    if isinstance(pid, bool):
+        return False, f"PID no válido: {pid!r}."
     try:
         target_pid = int(pid)
     except (ValueError, TypeError):
         return False, f"PID no válido: {pid!r}."
 
+    clean_expected = (expected_name or "").strip()
+    if not clean_expected:
+        return False, "Se debe especificar el nombre esperado del proceso para finalizarlo con seguridad."
+
     if target_pid <= 4:
         return False, f"No se permite terminar procesos críticos del sistema (PID {target_pid})."
 
-    own_pid = os.getpid()
-    if target_pid == own_pid:
-        return False, "No se permite terminar el proceso de la propia aplicación NetworkGUI."
-    try:
-        # La ventana de Flet (flet.exe) es un proceso hijo: matarla cerraría la propia app.
-        own_children = {c.pid for c in psutil.Process(own_pid).children(recursive=True)}
-    except Exception:
-        own_children = set()
-    if target_pid in own_children:
+    own_pids = get_own_protected_pids()
+    if target_pid in own_pids:
         return False, "No se permite terminar procesos de la propia aplicación NetworkGUI."
+
+    if is_protected_process_name(clean_expected):
+        return (
+            False,
+            f"No se permite terminar el proceso protegido del sistema {clean_expected} (PID {target_pid}).",
+        )
 
     try:
         proc = psutil.Process(target_pid)
@@ -564,15 +821,89 @@ def kill_process(pid: int) -> tuple[bool, str]:
         return (
             False,
             f"Permiso denegado al acceder al proceso PID {target_pid}. "
-            "Puede requerir ejecutar NetworkGUI como administrador.",
+            "Puede tratarse de un proceso protegido o requerir permisos de administrador.",
         )
     except Exception as exc:
         return False, f"No se pudo acceder al proceso PID {target_pid}: {exc}"
 
     try:
         proc_name = proc.name()
+    except psutil.NoSuchProcess:
+        return False, f"El proceso con PID {target_pid} ya no está en ejecución."
+    except psutil.AccessDenied:
+        return (
+            False,
+            f"Proceso protegido del sistema o sin permisos para inspeccionar PID {target_pid}.",
+        )
+    except Exception as exc:
+        return False, f"No se pudo leer el nombre del proceso PID {target_pid}: {exc}"
+
+    try:
+        actual_ct = float(proc.create_time())
+    except psutil.NoSuchProcess:
+        return False, f"El proceso con PID {target_pid} ya no está en ejecución."
+    except psutil.AccessDenied:
+        return (
+            False,
+            f"Proceso protegido del sistema o sin permisos para verificar PID {target_pid}.",
+        )
+    except Exception as exc:
+        return False, f"No se pudo verificar la identidad del proceso PID {target_pid}: {exc}"
+
+    user: Optional[str] = None
+    user_denied = False
+    try:
+        user = proc.username()
+    except psutil.NoSuchProcess:
+        return False, f"El proceso con PID {target_pid} ya no está en ejecución."
+    except psutil.AccessDenied:
+        user_denied = True
     except Exception:
-        proc_name = f"PID {target_pid}"
+        user = None
+
+    elevated = is_admin()
+    protected, _reason = check_process_protection(
+        target_pid,
+        proc_name,
+        username=user,
+        username_access_denied=user_denied,
+        elevated=elevated,
+        own_pids=own_pids,
+    )
+    if protected:
+        return (
+            False,
+            f"No se permite terminar el proceso protegido del sistema {proc_name} (PID {target_pid}).",
+        )
+
+    if not _names_match(clean_expected, proc_name):
+        return (
+            False,
+            f"El PID {target_pid} ya no corresponde a {clean_expected} (ahora es {proc_name}). "
+            "Operación cancelada por seguridad.",
+        )
+
+    if expected_create_time is not None and abs(actual_ct - float(expected_create_time)) > 1.0:
+        return (
+            False,
+            f"El PID {target_pid} ha sido reutilizado por otro proceso. Operación cancelada por seguridad.",
+        )
+
+    # Re-verificación inmediata justo antes de terminate() para mitigar reutilización de PID
+    try:
+        recheck_name = proc.name()
+        recheck_ct = float(proc.create_time())
+    except psutil.NoSuchProcess:
+        return True, f"El proceso {proc_name} (PID {target_pid}) ya había finalizado."
+    except psutil.AccessDenied:
+        return False, f"Proceso protegido del sistema o permiso denegado para PID {target_pid}."
+
+    ref_ct = float(expected_create_time) if expected_create_time is not None else actual_ct
+    if not _names_match(clean_expected, recheck_name) or abs(recheck_ct - ref_ct) > 1.0:
+        return (
+            False,
+            f"El PID {target_pid} cambió antes de finalizarlo. Operación cancelada por seguridad.",
+        )
 
     try:
         proc.terminate()
@@ -592,6 +923,8 @@ def kill_process(pid: int) -> tuple[bool, str]:
         return True, f"Proceso {proc_name} (PID {target_pid}) terminado correctamente."
     except psutil.TimeoutExpired:
         try:
+            if abs(float(proc.create_time()) - ref_ct) > 1.0:
+                return True, f"Proceso {proc_name} (PID {target_pid}) finalizado."
             proc.kill()
             proc.wait(timeout=2.0)
             return True, f"Proceso {proc_name} (PID {target_pid}) finalizado forzosamente."

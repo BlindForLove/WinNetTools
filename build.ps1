@@ -8,17 +8,57 @@ $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $RepoRoot
 
+function Test-ValidPython {
+    param([string]$ExePath)
+    if (-not $ExePath -or -not (Test-Path $ExePath)) {
+        return $false
+    }
+    if ($ExePath -like "*\WindowsApps\*") {
+        return $false
+    }
+    try {
+        & $ExePath -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" 2>$null | Out-Null
+        return ($LASTEXITCODE -eq 0)
+    } catch {
+        return $false
+    }
+}
+
 function Resolve-Python {
-    $candidates = @(
-        (Get-Command python -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
-        (Get-Command py -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue)
-    )
-    foreach ($c in $candidates) {
-        if ($c -and (Test-Path $c)) {
-            return $c
+    # 1. Preferir el lanzador `py` de Windows con Python 3.10+
+    $pyCmds = Get-Command py -All -ErrorAction SilentlyContinue
+    foreach ($cmd in $pyCmds) {
+        $pyPath = $cmd.Source
+        if (-not $pyPath -or $pyPath -like "*\WindowsApps\*" -or -not (Test-Path $pyPath)) {
+            continue
+        }
+        foreach ($tag in @("-3", "-3.13", "-3.12", "-3.11", "-3.10")) {
+            try {
+                $resolved = (& $pyPath $tag -c "import sys; print(sys.executable)" 2>$null | Select-Object -First 1)
+                if ($LASTEXITCODE -eq 0 -and $resolved) {
+                    $resolved = $resolved.Trim()
+                    if (Test-ValidPython $resolved) {
+                        return $resolved
+                    }
+                }
+            } catch {
+                continue
+            }
         }
     }
-    throw "No se encontró Python 3 en el sistema."
+
+    # 2. Buscar ejecutables python / python3 reales omitiendo stubs de WindowsApps
+    foreach ($name in @("python", "python3")) {
+        $cmds = Get-Command $name -All -ErrorAction SilentlyContinue
+        foreach ($cmd in $cmds) {
+            $exe = $cmd.Source
+            if (Test-ValidPython $exe) {
+                return $exe
+            }
+        }
+    }
+
+    throw "No se encontró una instalación válida de Python 3.10 o superior (se omitieron los accesos directos de WindowsApps)."
 }
 
 $VenvDir = Join-Path $RepoRoot ".venv"
@@ -32,6 +72,9 @@ if (-not (Test-Path $VenvPython)) {
     & $SysPython -m venv $VenvDir
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 } else {
+    if (-not (Test-ValidPython $VenvPython)) {
+        throw "El entorno virtual existente en .venv no usa Python 3.10 o superior. Elimina .venv y vuelve a ejecutar build.ps1."
+    }
     Write-Host "[1/4] Usando entorno virtual existente en .venv" -ForegroundColor Cyan
 }
 
@@ -55,6 +98,9 @@ if (-not (Test-Path $IconPath) -or -not (Test-Path $IconPngPath)) {
 
 Write-Host "[4/4] Compilando dist\NetworkGUI.exe con flet pack (un solo archivo, UAC admin, cliente offline incluido)..." -ForegroundColor Cyan
 $env:PYTHONPATH = Join-Path $RepoRoot "src"
+$AppVersion = (& $VenvPython -c "import sys; sys.path.insert(0, 'src'); import networkgui; print(networkgui.__version__)").Trim()
+if ($AppVersion -notmatch '^\d+\.\d+\.\d+$') { throw "Versión no válida en src/networkgui/__init__.py: '$AppVersion'" }
+Write-Host "      Versión: $AppVersion" -ForegroundColor Cyan
 
 & $VenvFlet pack run.py `
     -y `
@@ -65,10 +111,16 @@ $env:PYTHONPATH = Join-Path $RepoRoot "src"
     --add-data "assets\icon.png;assets" `
     --product-name "NetworkGUI" `
     --file-description "Panel de interfaces de red para Windows" `
-    --product-version "1.0.0" `
-    --file-version "1.0.0.0" `
+    --product-version $AppVersion `
+    --file-version "$AppVersion.0" `
     --pyinstaller-build-args=--paths=src `
     --pyinstaller-build-args=--clean
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+# Huella SHA-256 para el actualizador (se publica junto al .exe en cada release)
+$Hash = (Get-FileHash (Join-Path $RepoRoot "dist\NetworkGUI.exe") -Algorithm SHA256).Hash.ToLower()
+Set-Content -Path (Join-Path $RepoRoot "dist\NetworkGUI.exe.sha256") -Value "$Hash  NetworkGUI.exe" -Encoding ascii
+Write-Host "      SHA-256: $Hash" -ForegroundColor Cyan
 
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

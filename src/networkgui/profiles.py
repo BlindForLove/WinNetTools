@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import tempfile
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -25,6 +27,25 @@ def get_profiles_path() -> Path:
     appdata = os.environ.get("APPDATA")
     base = Path(appdata) if appdata else (Path.home() / "AppData" / "Roaming")
     return base / "NetworkGUI" / "profiles.json"
+
+
+def _is_corrupt_profiles_file(path: Path) -> bool:
+    if not path.is_file():
+        return False
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        return not isinstance(raw, dict)
+    except Exception:
+        return True
+
+
+def _backup_corrupt_profiles_file(path: Path) -> Path | None:
+    """Si profiles.json existe pero está dañado, crea una copia en profiles.json.bak."""
+    if not _is_corrupt_profiles_file(path):
+        return None
+    bak_path = path.with_name(f"{path.name}.bak")
+    shutil.copy2(path, bak_path)
+    return bak_path
 
 
 def load_profiles() -> dict[str, NetworkProfile]:
@@ -62,10 +83,39 @@ def load_profiles() -> dict[str, NetworkProfile]:
 
 
 def _write_profiles(profiles: dict[str, NetworkProfile]) -> None:
+    """Escribe profiles.json de forma atómica (archivo temporal + os.replace) respaldando si estaba corrupto."""
     path = get_profiles_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {name: asdict(prof) for name, prof in sorted(profiles.items(), key=lambda kv: kv[0].lower())}
-    path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    _backup_corrupt_profiles_file(path)
+
+    payload = {
+        name: asdict(prof)
+        for name, prof in sorted(profiles.items(), key=lambda kv: kv[0].lower())
+    }
+    serialized = json.dumps(payload, indent=2, ensure_ascii=False)
+
+    tmp_path: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=str(path.parent),
+            prefix=".profiles_",
+            suffix=".tmp",
+            delete=False,
+        ) as tmp_file:
+            tmp_path = tmp_file.name
+            tmp_file.write(serialized)
+            tmp_file.flush()
+            os.fsync(tmp_file.fileno())
+        os.replace(tmp_path, path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
 
 
 def save_profile(profile: NetworkProfile) -> None:

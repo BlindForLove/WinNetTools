@@ -45,7 +45,7 @@ Puedes guardarlo donde quieras (escritorio, USB…) y usarlo en cualquier PC con
 
 - Vista maestro-detalle para adaptadores **Ethernet**, **Wi-Fi** y adaptadores virtuales/VPN (con interruptor **Mostrar virtuales**).
 - Consulta en vivo de IPv4, máscara/prefijo CIDR, puerta de enlace, DNS, MAC, velocidad de enlace, SSID conectado y tráfico enviado/recibido, con copia rápida al portapapeles.
-- Cambio inmediato entre **DHCP** y **Manual (IP estática)** con validación en tiempo real (`255.255.255.0` o `/24`), más botones **Renovar IP** (`ipconfig /renew`) y **Liberar IP** (`ipconfig /release`).
+- Cambio inmediato entre **DHCP** y **Manual (IP estática)** con validación en tiempo real (`255.255.255.0` o `/24`), visualización de IPs secundarias y botones **Renovar IP** y **Liberar IP** mediante PowerShell/CIM (`Win32_NetworkAdapterConfiguration`).
 - Soporte automático para **tema claro y oscuro** del sistema con conmutador manual.
 - Interruptor **Auto**: refresca los datos automáticamente cada 5 segundos (IPs, estado, rutas, puertos…), útil para ver en directo cómo cambia la red tras conectar un cable o aplicar una configuración.
 
@@ -64,7 +64,7 @@ Puedes guardarlo donde quieras (escritorio, USB…) y usarlo en cualquier PC con
 
 ### Redes Wi-Fi guardadas y Perfiles IP reutilizables
 
-- **Wi-Fi** *(visible automáticamente si el equipo dispone de adaptador inalámbrico)*: buscador en tiempo real, indicador de red **Conectada**, tipo de autenticación/cifrado, visualización bajo demanda y copia de la contraseña guardada, conexión rápida y eliminación con confirmación.
+- **Wi-Fi** *(visible automáticamente si el equipo dispone de adaptador inalámbrico)*: gestionado mediante la **Native Wifi API (`wlanapi.dll`)**, con buscador en tiempo real, indicador de red **Conectada**, perfiles de **Directiva de Grupo** en modo solo lectura, tipo de autenticación/cifrado, visualización bajo demanda y copia de la contraseña guardada, conexión rápida y eliminación con confirmación.
 - **Perfiles IP**: guarda, carga en el formulario o aplica con un clic configuraciones IPv4 frecuentes almacenadas en `%APPDATA%\NetworkGUI\profiles.json`.
 
 <table>
@@ -106,6 +106,20 @@ Puedes guardarlo donde quieras (escritorio, USB…) y usarlo en cualquier PC con
 <div align="center">
   <img src="docs/screenshots/diagnostico.png" alt="Diagnóstico de red con ping y gráfica de latencia" width="88%">
 </div>
+
+---
+
+## Actualizaciones automáticas
+
+Desde la **v1.0.1**, NetworkGUI comprueba al iniciarse si hay una versión nueva en GitHub Releases. Si la hay, muestra un aviso con el botón **Actualizar ahora**, que:
+
+1. Descarga el nuevo `NetworkGUI.exe` (solo por HTTPS desde GitHub).
+2. Verifica su huella **SHA-256** con el archivo `NetworkGUI.exe.sha256` publicado en la misma release.
+3. Sustituye el ejecutable y reinicia la aplicación. Si algo falla, se mantiene la versión actual.
+
+La comprobación solo pide a GitHub el número de la última versión y no envía ningún dato de tu equipo. Puedes desactivarla en el botón **ⓘ** (*Acerca de*) → *Buscar actualizaciones al iniciar*, y buscar manualmente desde el mismo diálogo.
+
+> Quien tenga la **v1.0.0** debe descargar la nueva versión manualmente una vez, porque esa versión no incluía el actualizador.
 
 ---
 
@@ -180,13 +194,16 @@ networkgui/
 │   ├── __main__.py
 │   ├── app.py               # Interfaz Material Design 3 con Flet
 │   ├── demo.py              # Proveedor de datos ficticios para NETWORKGUI_DEMO=1
+│   ├── syspaths.py          # Resolución absoluta de ejecutables del sistema bajo System32
+│   ├── updater.py           # Búsqueda, descarga verificada (SHA-256) e instalación de actualizaciones
 │   ├── netinfo.py           # Lectura de adaptadores mediante PowerShell + psutil
-│   ├── netconfig.py         # Validación IPv4 y aplicación con netsh/ipconfig
-│   ├── profiles.py          # Perfiles IP guardados en %APPDATA%\NetworkGUI\profiles.json
+│   ├── netconfig.py         # Validación IPv4 y aplicación con netsh y PowerShell/CIM
+│   ├── profiles.py          # Perfiles IP guardados atómicamente en %APPDATA%\NetworkGUI\profiles.json
 │   ├── routes.py            # Tabla de rutas IPv4 (Get-NetRoute / netsh)
-│   ├── ports.py             # Puertos en escucha, conexiones TCP activas y cierre de procesos
+│   ├── ports.py             # Puertos en escucha, conexiones TCP activas y cierre protegido de procesos
 │   ├── diag.py              # Diagnóstico ping por interfaz (-S) y tracert en streaming
-│   └── wifi.py              # Lectura y gestión de perfiles Wi-Fi con netsh wlan
+│   └── wifi.py              # Lectura y gestión de perfiles Wi-Fi mediante Native Wifi API (wlanapi.dll)
+├── tests/                   # Pruebas unitarias (unittest)
 ├── tools/
 │   └── make_icon.py         # Generador reproducible de icon.png e icon.ico
 ├── run.py                   # Punto de entrada
@@ -201,10 +218,10 @@ networkgui/
 
 ## Seguridad y privacidad
 
-- **100 % local y sin telemetría**: NetworkGUI se ejecuta íntegramente en tu equipo y no realiza ninguna conexión externa salvo las pruebas de diagnóstico (`ping` / `tracert`) o aperturas en el navegador que tú inicies explícitamente.
-- **Claves Wi-Fi bajo demanda**: las contraseñas Wi-Fi nunca se almacenan ni se envían fuera de la aplicación; solo se consultan al sistema Windows (`netsh wlan show profile ... key=clear`) cuando accedes a la sección Wi-Fi con permisos de administrador, y permanecen ocultas hasta que decides revelarlas o copiarlas.
-- **Sin inyección de shell**: todos los comandos de sistema (`powershell.exe`, `netsh`, `ipconfig`, `ping`, `tracert`) se ejecutan con listas de argumentos (`shell=False`) y validación previa de entradas.
-- **Protección contra errores**: las operaciones destructivas (liberar IP, eliminar rutas, olvidar redes Wi-Fi o finalizar procesos) solicitan confirmación previa y protegen procesos críticos del sistema así como la propia aplicación.
+- **Local y sin telemetría**: NetworkGUI se ejecuta íntegramente en tu equipo y no envía datos a ningún sitio. Las únicas conexiones externas son las que inicias tú (`ping`, `tracert`, abrir en el navegador) y la **búsqueda de actualizaciones**, que solo consulta la última versión publicada en GitHub (se puede desactivar).
+- **Claves Wi-Fi bajo demanda**: las contraseñas Wi-Fi nunca se almacenan ni se envían fuera de la aplicación; la carga de metadatos de la lista nunca solicita claves, y la contraseña en texto claro solo se consulta al sistema Windows (`wlanapi.dll` con `WLAN_PROFILE_GET_PLAINTEXT_KEY`) cuando seleccionas un perfil concreto con permisos de administrador, permaneciendo oculta hasta que decides revelarla o copiarla.
+- **Sin inyección de shell ni binary planting**: todos los comandos de sistema (`powershell.exe`, `netsh.exe`, `ping.exe`, `tracert.exe`) se ejecutan con rutas absolutas bajo `%SystemRoot%\System32`, directorio de trabajo seguro (`System32`), listas de argumentos (`shell=False`) y validación previa de entradas.
+- **Protección contra errores**: las operaciones destructivas (liberar IP, eliminar rutas críticas como la ruta por defecto, loopback o locales/en enlace, olvidar redes Wi-Fi o finalizar procesos) solicitan confirmación previa. El cierre de procesos bloquea en backend e interfaz PIDs ≤ 4, procesos críticos de Windows (`lsass.exe`, `services.exe`, `svchost.exe`, `csrss.exe`, `wininit.exe`, `winlogon.exe`, `smss.exe`, `dwm.exe`, etc.), cuentas `SYSTEM` / `LOCAL SERVICE` / `NETWORK SERVICE`, procesos protegidos al ejecutar elevado, la propia aplicación (y su proceso hijo/bootloader) y valida nombre y `create_time` justo antes de terminar frente a reutilización de PID.
 
 ---
 
