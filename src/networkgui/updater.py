@@ -112,8 +112,8 @@ def parse_version(text: str) -> Optional[tuple[int, ...]]:
     return parts + (0,) * (3 - len(parts)) if len(parts) < 3 else parts
 
 
-def is_newer(remote: str, local: str = __version__) -> bool:
-    r, l = parse_version(remote), parse_version(local)
+def is_newer(remote: str, local: Optional[str] = None) -> bool:
+    r, l = parse_version(remote), parse_version(__version__ if local is None else local)
     return r is not None and l is not None and r > l
 
 
