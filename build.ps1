@@ -10,7 +10,6 @@ Set-Location $RepoRoot
 
 function Resolve-Python {
     $candidates = @(
-        "C:\Users\taller\AppData\Local\Programs\Python\Python310\python.exe",
         (Get-Command python -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
         (Get-Command py -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue)
     )
