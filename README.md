@@ -15,7 +15,7 @@
 
 <a href="https://github.com/BlindForLove/NetworkGUI/releases/latest/download/NetworkGUI.exe"><img src="https://img.shields.io/badge/Descargar-NetworkGUI.exe-1A73E8?style=for-the-badge&logo=windows&logoColor=white" alt="Descargar NetworkGUI.exe"></a>
 
-<sub>Portable · sin instalación · Windows 10/11</sub>
+<sub>Portable · sin instalación · Windows 10/11 · <a href="#aviso-windows">¿Aviso de Windows al abrirlo?</a></sub>
 
 <br><br>
 
@@ -30,10 +30,35 @@
 NetworkGUI es **portable**: un único `.exe` que funciona sin instalar nada (ni Python ni dependencias).
 
 1. Descarga **[NetworkGUI.exe](https://github.com/BlindForLove/NetworkGUI/releases/latest/download/NetworkGUI.exe)** (o desde la página de [Releases](https://github.com/BlindForLove/NetworkGUI/releases/latest)).
-2. Haz doble clic. Si aparece *"Windows protegió su PC"* (SmartScreen, porque el ejecutable no está firmado digitalmente), pulsa **Más información → Ejecutar de todas formas**.
+2. Haz doble clic. Si aparece *"Windows protegió su PC"*, pulsa **Más información → Ejecutar de todas formas** ([¿por qué?](#aviso-windows)).
 3. Acepta el aviso de **permisos de administrador**: Windows los exige para cambiar IP/DNS, renovar o liberar DHCP, añadir o borrar rutas, ver contraseñas Wi-Fi guardadas y terminar procesos.
 
 Puedes guardarlo donde quieras (escritorio, USB…) y usarlo en cualquier PC con Windows 10/11.
+
+<a id="aviso-windows"></a>
+
+### ⚠️ "Windows protegió su PC": es normal y esperado
+
+NetworkGUI **no está firmado digitalmente**. Un certificado de firma de código cuesta cientos de euros al año y, aun así, Windows no lo da por bueno hasta que muchas personas han descargado el programa. Por eso, la **primera vez** que lo abras verás dos avisos:
+
+| Aviso | Qué significa | Qué hacer |
+|---|---|---|
+| **"Windows protegió su PC"** (SmartScreen, pantalla azul) | Windows no conoce todavía este archivo porque es nuevo y sin firma. **No significa que tenga virus.** | Pulsa **Más información** → **Ejecutar de todas formas**. |
+| **"¿Quieres permitir que esta aplicación de un editor desconocido haga cambios?"** (UAC, amarillo) | La app pide permisos de administrador, necesarios para cambiar la configuración de red. "Editor desconocido" aparece porque no está firmada. | Pulsa **Sí**. |
+
+Las **actualizaciones automáticas** que hace la propia app no vuelven a mostrar el aviso de SmartScreen, porque no se descargan con el navegador.
+
+#### ¿Cómo sé que el archivo es el original?
+
+- Todo el código es **abierto** y está en este repositorio: puedes revisarlo o compilarlo tú mismo (ver *Compilar el `.exe`*).
+- Cada release incluye `NetworkGUI.exe.sha256` con la huella del ejecutable. Compruébala en PowerShell desde la carpeta donde lo descargaste:
+
+  ```powershell
+  (Get-FileHash .\NetworkGUI.exe -Algorithm SHA256).Hash
+  ```
+
+  El resultado debe coincidir (sin importar mayúsculas) con el contenido de `NetworkGUI.exe.sha256` de la misma release.
+- Si tu antivirus lo marca como sospechoso, suele ser un **falso positivo** habitual en programas de Python empaquetados con PyInstaller. Puedes analizarlo en [VirusTotal](https://www.virustotal.com/) o [enviarlo a Microsoft](https://www.microsoft.com/wdsi/filesubmission) como falso positivo.
 
 > Las secciones siguientes (*Ejecutar desde el código*, *Compilar el `.exe`*) son solo para quien quiera modificar el proyecto.
 
