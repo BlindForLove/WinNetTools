@@ -1,17 +1,23 @@
-"""Interfaz gráfica principal de NetworkGUI con CustomTkinter."""
+"""Interfaz gráfica principal de NetworkGUI con Flet (Material Design 3)."""
 
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
 import threading
 from datetime import datetime
-from tkinter import messagebox
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
-import customtkinter as ctk
+import flet as ft
 
 from networkgui import __app_name__, __version__
+from networkgui.diag import (
+    PingStats,
+    ping_stream,
+    tracert_stream,
+    validate_target as validate_diag_target,
+)
 from networkgui.netconfig import (
     is_admin,
     parse_mask_or_prefix,
@@ -29,6 +35,14 @@ from networkgui.profiles import (
     load_profiles as load_ip_profiles,
     save_profile as save_ip_profile,
 )
+from networkgui.routes import (
+    Route,
+    add_route,
+    delete_route,
+    is_multicast_or_broadcast_route,
+    list_routes,
+    validate_route_input,
+)
 from networkgui.wifi import (
     WifiProfileDetails,
     connect_profile as connect_wifi_profile,
@@ -38,42 +52,14 @@ from networkgui.wifi import (
     list_saved_profiles as list_wifi_profiles,
 )
 
-# Paleta moderna compatible con modo claro y oscuro (light, dark)
-COLOR_BG = ("#f3f4f6", "#111827")
-COLOR_CARD = ("#ffffff", "#1f2937")
-COLOR_CARD_ALT = ("#f9fafb", "#18212f")
-COLOR_CARD_HOVER = ("#f3e8ff", "#29203a")
-COLOR_BORDER = ("#e5e7eb", "#374151")
-COLOR_ACCENT = "#9333ea"
-COLOR_ACCENT_HOVER = "#7e22ce"
-COLOR_TEXT = ("#111827", "#f9fafb")
-COLOR_MUTED = ("#6b7280", "#9ca3af")
-COLOR_GREEN = "#16a34a"
-COLOR_GREEN_BG = ("#dcfce7", "#14532d")
-COLOR_GREEN_TEXT = ("#166534", "#86efac")
-COLOR_AMBER_BG = ("#fef3c7", "#451a03")
-COLOR_AMBER_BORDER = ("#f59e0b", "#b45309")
-COLOR_AMBER_TEXT = ("#92400e", "#fcd34d")
-COLOR_BLUE_BG = ("#dbeafe", "#1e3a5f")
-COLOR_BLUE_TEXT = ("#1d4ed8", "#93c5fd")
-COLOR_PURPLE_BG = ("#f3e8ff", "#3b0764")
-COLOR_PURPLE_TEXT = ("#7e22ce", "#d8b4fe")
-COLOR_DANGER = "#dc2626"
-COLOR_DANGER_HOVER = "#b91c1c"
-COLOR_GREY_DOT = "#94a3b8"
-
-MODE_DHCP_LABEL = "DHCP (Automático)"
-MODE_STATIC_LABEL = "Manual (Estática)"
-TAB_INTERFACES = "Interfaces de red"
-TAB_WIFI = "Redes Wi-Fi guardadas"
-NO_PROFILE_LABEL = "— Seleccionar perfil —"
+SEED_COLOR = "#1A73E8"
+MONO_FONT = "Consolas"
 
 
 def _resource_path(relative_path: str) -> str:
-    """Devuelve la ruta absoluta de un recurso tanto en desarrollo como empaquetado con PyInstaller."""
+    """Devuelve la ruta absoluta de un recurso en desarrollo o empaquetado con PyInstaller."""
     if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
         return os.path.join(getattr(sys, "_MEIPASS"), relative_path)
-    # Desde src/networkgui/app.py -> raíz del repo está dos niveles arriba
     here = os.path.dirname(os.path.abspath(__file__))
     repo_root = os.path.abspath(os.path.join(here, "..", ".."))
     return os.path.join(repo_root, relative_path)
@@ -92,1046 +78,1119 @@ def _format_bytes(num_bytes: Optional[int]) -> str:
     return "—"
 
 
-def _iface_icon(iface_type: str) -> str:
+def _iface_icon(iface_type: str) -> ft.IconData:
     if iface_type == "Ethernet":
-        return "🖧"
+        return ft.Icons.LAN
     if iface_type == "Wi-Fi":
-        return "📶"
-    return "🔌"
+        return ft.Icons.WIFI
+    return ft.Icons.SETTINGS_ETHERNET
 
 
-class NetworkGUIApp(ctk.CTk):
-    """Ventana principal de NetworkGUI."""
+def _badge_pill(
+    text: str,
+    bgcolor: str,
+    color: str,
+    icon: Optional[ft.IconData] = None,
+) -> ft.Container:
+    """Pequeña píldora Material 3 para etiquetas de estado o modo."""
+    items: list[ft.Control] = []
+    if icon is not None:
+        items.append(ft.Icon(icon, size=13, color=color))
+    items.append(
+        ft.Text(
+            text,
+            size=11,
+            weight=ft.FontWeight.W_600,
+            color=color,
+            no_wrap=True,
+        )
+    )
+    return ft.Container(
+        content=ft.Row(items, spacing=4, tight=True, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+        bgcolor=bgcolor,
+        border_radius=ft.BorderRadius.all(8),
+        padding=ft.Padding.symmetric(horizontal=8, vertical=3),
+    )
 
-    def __init__(self) -> None:
-        super().__init__()
 
-        ctk.set_appearance_mode("System")
-        ctk.set_default_color_theme("blue")
+def _empty_state(icon: ft.IconData, title: str, subtitle: str = "") -> ft.Container:
+    """Vista de estado vacío con icono grande y texto centrado."""
+    controls: list[ft.Control] = [
+        ft.Icon(icon, size=56, color=ft.Colors.OUTLINE),
+        ft.Text(
+            title,
+            size=16,
+            weight=ft.FontWeight.W_600,
+            color=ft.Colors.ON_SURFACE,
+            text_align=ft.TextAlign.CENTER,
+        ),
+    ]
+    if subtitle:
+        controls.append(
+            ft.Text(
+                subtitle,
+                size=13,
+                color=ft.Colors.ON_SURFACE_VARIANT,
+                text_align=ft.TextAlign.CENTER,
+            )
+        )
+    return ft.Container(
+        content=ft.Column(
+            controls,
+            horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+            alignment=ft.MainAxisAlignment.CENTER,
+            spacing=8,
+        ),
+        alignment=ft.Alignment.CENTER,
+        padding=ft.Padding.all(32),
+        expand=True,
+    )
 
-        self.title(f"{__app_name__} — Gestor de Red")
-        self.geometry("1080x720")
-        self.minsize(920, 620)
-        self.configure(fg_color=COLOR_BG)
 
-        self._apply_window_icon()
+class NetworkGUIApp:
+    """Controlador principal de la aplicación Material Design 3 en Flet."""
 
-        # Estado de la aplicación
+    def __init__(self, page: ft.Page) -> None:
+        self.page = page
+        self.clipboard = ft.Clipboard()
+
+        # Estado general
         self._is_admin: bool = is_admin()
-        self._interfaces: list[NetInterface] = []
-        self._selected_alias: Optional[str] = None
+        self._closed: bool = False
         self._busy_ops: int = 0
         self._refresh_in_flight: bool = False
-        self._auto_refresh_job: Optional[str] = None
+        self._auto_refresh_enabled: bool = False
+        self._auto_refresh_task: Optional[Any] = None
+        self._show_virtual: bool = False
+
+        # Navegación ("interfaces" | "wifi" | "profiles" | "routes" | "diag")
+        self._has_wifi: bool = False
+        self._current_page_key: str = "interfaces"
+        self._nav_keys: list[str] = ["interfaces", "profiles", "routes", "diag"]
+
+        # Estado de interfaces
+        self._all_interfaces: list[NetInterface] = []
+        self._interfaces: list[NetInterface] = []
+        self._selected_alias: Optional[str] = None
         self._form_dirty: bool = False
         self._suppress_form_dirty: bool = False
-        self._ip_profiles: dict[str, NetworkProfile] = load_ip_profiles()
+        self._validation_touched: bool = False
+        self._loaded_profile_name: Optional[str] = None
 
-        # Estado de Wi-Fi guardado
-        self._has_wifi: bool = False
+        # Estado de Wi-Fi
         self._wifi_profiles: list[str] = []
         self._wifi_connected_ssids: set[str] = set()
+        self._wifi_details_cache: dict[str, WifiProfileDetails] = {}
         self._selected_wifi_name: Optional[str] = None
         self._selected_wifi_details: Optional[WifiProfileDetails] = None
-        self._wifi_password_visible: bool = False
         self._wifi_loaded_once: bool = False
-        self._wifi_copy_reset_job: Optional[str] = None
+        self._wifi_search_query: str = ""
+        self._wifi_prefetch_task: Optional[Any] = None
 
-        # Variables de control
-        self._show_virtual_var = ctk.BooleanVar(value=False)
-        self._auto_refresh_var = ctk.BooleanVar(value=False)
-        self._wifi_search_var = ctk.StringVar(value="")
-        self._wifi_search_var.trace_add("write", lambda *_: self._render_wifi_list())
+        # Estado de perfiles IP
+        self._ip_profiles: dict[str, NetworkProfile] = load_ip_profiles()
 
+        # Estado de rutas IPv4
+        self._routes: list[Route] = []
+        self._routes_loaded_once: bool = False
+        self._routes_refresh_in_flight: bool = False
+        self._routes_filter_iface: str = "all"  # "all" o str(interface_index)
+        self._routes_search_query: str = ""
+        self._routes_hide_mcast_bcast: bool = True
+
+        # Estado de diagnóstico (ping / tracert)
+        self._diag_selected_alias: Optional[str] = None
+        self._diag_running: bool = False
+        self._diag_mode: Optional[str] = None  # "ping" | "tracert" | None
+        self._diag_stop_event: threading.Event = threading.Event()
+        self._diag_stats: PingStats = PingStats()
+        self._diag_max_console_lines: int = 500
+
+        self._configure_page()
         self._build_ui()
-        self.protocol("WM_DELETE_WINDOW", self._on_close)
 
-        # Carga inicial en segundo plano
-        self.after(50, lambda: self.refresh_interfaces(prefill_form=True))
+    # ------------------------------------------------------------------
+    # Configuración de ventana y tema Material 3
+    # ------------------------------------------------------------------
+    def _configure_page(self) -> None:
+        self.page.title = __app_name__
+        self.page.padding = 0
+        self.page.theme = ft.Theme(color_scheme_seed=SEED_COLOR, use_material3=True)
+        self.page.dark_theme = ft.Theme(color_scheme_seed=SEED_COLOR, use_material3=True)
+        self.page.theme_mode = ft.ThemeMode.SYSTEM
 
-    def _apply_window_icon(self) -> None:
+        self.page.window.width = 1180
+        self.page.window.height = 760
+        self.page.window.min_width = 900
+        self.page.window.min_height = 600
+
         icon_path = _resource_path(os.path.join("assets", "icon.ico"))
         if os.path.isfile(icon_path):
-            try:
-                self.iconbitmap(icon_path)
-            except Exception:
-                pass
+            self.page.window.icon = icon_path
+
+        self.page.on_close = self._on_page_close
+        self.page.on_disconnect = self._on_page_close
+        self.page.on_platform_brightness_change = self._on_platform_brightness_change
+
+    def _is_dark_effective(self) -> bool:
+        if self.page.theme_mode == ft.ThemeMode.DARK:
+            return True
+        if self.page.theme_mode == ft.ThemeMode.LIGHT:
+            return False
+        return self.page.platform_brightness == ft.Brightness.DARK
+
+    def _update_theme_toggle_icon(self) -> None:
+        if self._is_dark_effective():
+            self._theme_btn.icon = ft.Icons.LIGHT_MODE
+            self._theme_btn.tooltip = "Cambiar a tema claro"
+        else:
+            self._theme_btn.icon = ft.Icons.DARK_MODE
+            self._theme_btn.tooltip = "Cambiar a tema oscuro"
+
+    def _on_platform_brightness_change(self, _e: ft.ControlEvent) -> None:
+        self._update_theme_toggle_icon()
+        self.page.update()
+
+    def _on_toggle_theme(self, _e: ft.ControlEvent) -> None:
+        if self._is_dark_effective():
+            self.page.theme_mode = ft.ThemeMode.LIGHT
+        else:
+            self.page.theme_mode = ft.ThemeMode.DARK
+        self._update_theme_toggle_icon()
+        self.page.update()
+
+    def _on_page_close(self, _e: Optional[ft.ControlEvent] = None) -> None:
+        self._closed = True
+        self._diag_stop_event.set()
+        if self._auto_refresh_task is not None:
+            self._auto_refresh_task.cancel()
+            self._auto_refresh_task = None
+        if self._wifi_prefetch_task is not None:
+            self._wifi_prefetch_task.cancel()
+            self._wifi_prefetch_task = None
 
     # ------------------------------------------------------------------
-    # Construcción de la interfaz
+    # Construcción de la estructura principal
     # ------------------------------------------------------------------
     def _build_ui(self) -> None:
-        self.grid_columnconfigure(0, weight=1)
-        self.grid_rowconfigure(2, weight=1)
-
-        self._build_header()
-        self._build_admin_banner()
-
-        # Contenedor principal donde alternan la vista de Interfaces y la de Wi-Fi guardado
-        self._content_host = ctk.CTkFrame(self, fg_color="transparent")
-        self._content_host.grid(row=2, column=0, sticky="nsew", padx=16, pady=(8, 8))
-        self._content_host.grid_columnconfigure(0, weight=1)
-        self._content_host.grid_rowconfigure(0, weight=1)
-
-        self._interfaces_view = ctk.CTkFrame(self._content_host, fg_color="transparent")
-        self._wifi_view = ctk.CTkFrame(self._content_host, fg_color="transparent")
-
-        self._build_interfaces_view()
-        self._build_wifi_view()
-
-        # Mostrar vista de interfaces por defecto
-        self._interfaces_view.grid(row=0, column=0, sticky="nsew")
-
-        self._build_footer()
-
-    def _build_header(self) -> None:
-        header = ctk.CTkFrame(
-            self,
-            fg_color=COLOR_CARD,
-            corner_radius=0,
-            border_width=0,
-            height=64,
-        )
-        header.grid(row=0, column=0, sticky="ew")
-        header.grid_columnconfigure(2, weight=1)
-
-        # Logo + Título
-        brand_frame = ctk.CTkFrame(header, fg_color="transparent")
-        brand_frame.grid(row=0, column=0, padx=(16, 12), pady=12, sticky="w")
-
-        badge_icon = ctk.CTkLabel(
-            brand_frame,
-            text="N",
-            width=36,
-            height=36,
-            corner_radius=9,
-            fg_color=COLOR_ACCENT,
-            text_color="#ffffff",
-            font=ctk.CTkFont(size=18, weight="bold"),
-        )
-        badge_icon.pack(side="left", padx=(0, 10))
-
-        title_col = ctk.CTkFrame(brand_frame, fg_color="transparent")
-        title_col.pack(side="left")
-        ctk.CTkLabel(
-            title_col,
-            text=__app_name__,
-            font=ctk.CTkFont(size=18, weight="bold"),
-            text_color=COLOR_TEXT,
-        ).pack(anchor="w")
-        ctk.CTkLabel(
-            title_col,
-            text="Panel de interfaces de red",
-            font=ctk.CTkFont(size=11),
-            text_color=COLOR_MUTED,
-        ).pack(anchor="w")
-
-        # Selector de pestañas (oculto hasta detectar adaptador Wi-Fi)
-        self._view_switcher = ctk.CTkSegmentedButton(
-            header,
-            values=[TAB_INTERFACES, TAB_WIFI],
-            command=self._on_switch_view,
-            selected_color=COLOR_ACCENT,
-            selected_hover_color=COLOR_ACCENT_HOVER,
-            font=ctk.CTkFont(size=12, weight="bold"),
-        )
-        self._view_switcher.set(TAB_INTERFACES)
-        # Se colocará con grid() en col 1 cuando _has_wifi sea True
-
-        # Controles derechos
-        controls = ctk.CTkFrame(header, fg_color="transparent")
-        controls.grid(row=0, column=3, padx=16, pady=12, sticky="e")
-
-        # Insignia de estado de administrador
-        admin_bg = COLOR_GREEN_BG if self._is_admin else COLOR_AMBER_BG
-        admin_fg = COLOR_GREEN_TEXT if self._is_admin else COLOR_AMBER_TEXT
-        admin_txt = "● Administrador" if self._is_admin else "● Solo lectura"
-        self._admin_badge = ctk.CTkLabel(
-            controls,
-            text=admin_txt,
-            fg_color=admin_bg,
-            text_color=admin_fg,
-            corner_radius=12,
-            padx=10,
-            pady=4,
-            font=ctk.CTkFont(size=12, weight="bold"),
-        )
-        self._admin_badge.pack(side="left", padx=(0, 12))
-
-        self._virtual_switch = ctk.CTkSwitch(
-            controls,
-            text="Mostrar virtuales",
-            variable=self._show_virtual_var,
-            command=self._on_toggle_virtual,
-            progress_color=COLOR_ACCENT,
-            font=ctk.CTkFont(size=12),
-        )
-        self._virtual_switch.pack(side="left", padx=(0, 12))
-
-        self._auto_refresh_switch = ctk.CTkSwitch(
-            controls,
-            text="Auto 5s",
-            variable=self._auto_refresh_var,
-            command=self._on_toggle_auto_refresh,
-            progress_color=COLOR_ACCENT,
-            font=ctk.CTkFont(size=12),
-        )
-        self._auto_refresh_switch.pack(side="left", padx=(0, 12))
-
-        self._refresh_btn = ctk.CTkButton(
-            controls,
-            text="↻ Actualizar",
-            width=110,
-            height=32,
-            fg_color=COLOR_ACCENT,
-            hover_color=COLOR_ACCENT_HOVER,
-            font=ctk.CTkFont(size=12, weight="bold"),
-            command=self._on_manual_refresh,
-        )
-        self._refresh_btn.pack(side="left")
-
-    def _build_admin_banner(self) -> None:
+        # AppBar superior Material 3
         if self._is_admin:
-            return
-        banner = ctk.CTkFrame(
-            self,
-            fg_color=COLOR_AMBER_BG,
-            border_color=COLOR_AMBER_BORDER,
-            border_width=1,
-            corner_radius=8,
-        )
-        banner.grid(row=1, column=0, sticky="ew", padx=16, pady=(10, 0))
-        banner.grid_columnconfigure(0, weight=1)
+            admin_chip = ft.Chip(
+                label=ft.Text(
+                    "Administrador",
+                    size=12,
+                    weight=ft.FontWeight.W_600,
+                    color=ft.Colors.ON_PRIMARY_CONTAINER,
+                ),
+                leading=ft.Icon(ft.Icons.SHIELD, size=17, color=ft.Colors.ON_PRIMARY_CONTAINER),
+                bgcolor=ft.Colors.PRIMARY_CONTAINER,
+                disabled_color=ft.Colors.PRIMARY_CONTAINER,
+                border_side=ft.BorderSide(0, ft.Colors.TRANSPARENT),
+                on_click=lambda _e: self._show_snack("Ejecutando con privilegios de administrador."),
+            )
+        else:
+            admin_chip = ft.Chip(
+                label=ft.Text(
+                    "Solo lectura",
+                    size=12,
+                    weight=ft.FontWeight.W_600,
+                    color=ft.Colors.ON_ERROR_CONTAINER,
+                ),
+                leading=ft.Icon(
+                    ft.Icons.WARNING_AMBER,
+                    size=17,
+                    color=ft.Colors.ON_ERROR_CONTAINER,
+                ),
+                bgcolor=ft.Colors.ERROR_CONTAINER,
+                disabled_color=ft.Colors.ERROR_CONTAINER,
+                border_side=ft.BorderSide(0, ft.Colors.TRANSPARENT),
+                tooltip="Haz clic para reiniciar como administrador",
+                on_click=self._on_restart_as_admin,
+            )
 
-        ctk.CTkLabel(
-            banner,
-            text=(
-                "Modo solo lectura: ejecute como administrador para cambiar la "
-                "configuración IP, renovar DHCP o ver contraseñas Wi-Fi guardadas."
+        self._virtual_switch = ft.Switch(
+            value=False,
+            on_change=self._on_toggle_virtual,
+            scale=0.85,
+        )
+        self._auto_switch = ft.Switch(
+            value=False,
+            on_change=self._on_toggle_auto_refresh,
+            scale=0.85,
+        )
+        self._refresh_btn = ft.IconButton(
+            icon=ft.Icons.REFRESH,
+            tooltip="Actualizar ahora",
+            on_click=self._on_manual_refresh,
+        )
+        self._theme_btn = ft.IconButton(
+            icon=ft.Icons.DARK_MODE,
+            tooltip="Cambiar tema claro/oscuro",
+            on_click=self._on_toggle_theme,
+        )
+        self._update_theme_toggle_icon()
+
+        self.page.appbar = ft.AppBar(
+            leading=ft.Container(
+                content=ft.Icon(ft.Icons.HUB, color=ft.Colors.PRIMARY, size=24),
+                alignment=ft.Alignment.CENTER,
             ),
-            text_color=COLOR_AMBER_TEXT,
-            font=ctk.CTkFont(size=12, weight="bold"),
-            anchor="w",
-            justify="left",
-        ).grid(row=0, column=0, padx=14, pady=9, sticky="ew")
-
-        ctk.CTkButton(
-            banner,
-            text="🛡 Reiniciar como administrador",
-            height=30,
-            fg_color="#d97706",
-            hover_color="#b45309",
-            text_color="#ffffff",
-            font=ctk.CTkFont(size=12, weight="bold"),
-            command=self._on_restart_as_admin,
-        ).grid(row=0, column=1, padx=(8, 12), pady=7, sticky="e")
-
-    # ------------------------------------------------------------------
-    # Vista 1: Interfaces de red
-    # ------------------------------------------------------------------
-    def _build_interfaces_view(self) -> None:
-        self._interfaces_view.grid_columnconfigure(0, weight=0, minsize=315)
-        self._interfaces_view.grid_columnconfigure(1, weight=1)
-        self._interfaces_view.grid_rowconfigure(0, weight=1)
-
-        # Panel izquierdo: listado de tarjetas
-        left_panel = ctk.CTkFrame(
-            self._interfaces_view,
-            fg_color=COLOR_CARD,
-            border_color=COLOR_BORDER,
-            border_width=1,
-            corner_radius=12,
+            leading_width=52,
+            title=ft.Text(__app_name__, size=20, weight=ft.FontWeight.W_600),
+            center_title=False,
+            bgcolor=ft.Colors.SURFACE_CONTAINER_LOW,
+            elevation=0,
+            actions_padding=ft.Padding.only(right=12),
+            actions=[
+                admin_chip,
+                ft.Container(width=8),
+                ft.Row(
+                    [
+                        ft.Text("Mostrar virtuales", size=13, color=ft.Colors.ON_SURFACE_VARIANT),
+                        self._virtual_switch,
+                    ],
+                    spacing=2,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
+                ft.Container(width=8),
+                ft.Container(
+                    tooltip="Auto-actualizar cada 5 segundos",
+                    content=ft.Row(
+                        [
+                            ft.Text("Auto", size=13, color=ft.Colors.ON_SURFACE_VARIANT),
+                            self._auto_switch,
+                        ],
+                        spacing=2,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    ),
+                ),
+                ft.Container(width=4),
+                self._refresh_btn,
+                self._theme_btn,
+            ],
         )
-        left_panel.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
-        left_panel.grid_columnconfigure(0, weight=1)
-        left_panel.grid_rowconfigure(1, weight=1)
 
-        left_header = ctk.CTkFrame(left_panel, fg_color="transparent")
-        left_header.grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 6))
-        left_header.grid_columnconfigure(0, weight=1)
-
-        ctk.CTkLabel(
-            left_header,
-            text="Interfaces detectadas",
-            font=ctk.CTkFont(size=14, weight="bold"),
-            text_color=COLOR_TEXT,
-        ).grid(row=0, column=0, sticky="w")
-
-        self._iface_count_label = ctk.CTkLabel(
-            left_header,
-            text="0",
-            fg_color=COLOR_PURPLE_BG,
-            text_color=COLOR_PURPLE_TEXT,
-            corner_radius=10,
-            padx=8,
-            pady=2,
-            font=ctk.CTkFont(size=11, weight="bold"),
+        # FABs extendidos según la página activa
+        self._save_profile_fab = ft.FloatingActionButton(
+            icon=ft.Icons.ADD,
+            content="Guardar perfil actual",
+            on_click=self._on_open_save_profile_dialog,
         )
-        self._iface_count_label.grid(row=0, column=1, sticky="e")
-
-        self._cards_scroll = ctk.CTkScrollableFrame(
-            left_panel,
-            fg_color="transparent",
-            corner_radius=8,
+        self._add_route_fab = ft.FloatingActionButton(
+            icon=ft.Icons.ADD,
+            content="Añadir ruta",
+            disabled=not self._is_admin,
+            tooltip=(
+                "Añadir ruta IPv4"
+                if self._is_admin
+                else "Se requieren permisos de administrador para añadir rutas"
+            ),
+            on_click=self._on_open_add_route_dialog,
         )
-        self._cards_scroll.grid(row=1, column=0, sticky="nsew", padx=8, pady=(0, 10))
-        self._cards_scroll.grid_columnconfigure(0, weight=1)
+        self.page.floating_action_button = None
 
-        # Panel derecho: detalle + formulario
-        self._detail_scroll = ctk.CTkScrollableFrame(
-            self._interfaces_view,
-            fg_color="transparent",
-            corner_radius=0,
+        # Barra de progreso lineal indeterminada global
+        self._global_progress = ft.ProgressBar(
+            height=3,
+            visible=False,
+            bgcolor=ft.Colors.TRANSPARENT,
         )
-        self._detail_scroll.grid(row=0, column=1, sticky="nsew")
-        self._detail_scroll.grid_columnconfigure(0, weight=1)
 
-        self._build_interface_detail_card()
-        self._build_interface_config_card()
-
-    def _build_interface_detail_card(self) -> None:
-        card = ctk.CTkFrame(
-            self._detail_scroll,
-            fg_color=COLOR_CARD,
-            border_color=COLOR_BORDER,
-            border_width=1,
-            corner_radius=12,
+        # Banner superior estilo MaterialBanner si no hay privilegios de administrador
+        self._admin_banner = ft.Container(
+            visible=not self._is_admin,
+            bgcolor=ft.Colors.ERROR_CONTAINER,
+            padding=ft.Padding.symmetric(horizontal=20, vertical=10),
+            border=ft.Border.only(bottom=ft.BorderSide(1, ft.Colors.OUTLINE_VARIANT)),
+            content=ft.Row(
+                controls=[
+                    ft.Icon(
+                        ft.Icons.ADMIN_PANEL_SETTINGS,
+                        color=ft.Colors.ON_ERROR_CONTAINER,
+                        size=22,
+                    ),
+                    ft.Text(
+                        "Modo solo lectura — se necesitan permisos de administrador para aplicar cambios",
+                        color=ft.Colors.ON_ERROR_CONTAINER,
+                        size=13,
+                        weight=ft.FontWeight.W_500,
+                        expand=True,
+                    ),
+                    ft.TextButton(
+                        "Reiniciar como administrador",
+                        icon=ft.Icons.SHIELD,
+                        on_click=self._on_restart_as_admin,
+                        style=ft.ButtonStyle(color=ft.Colors.ON_ERROR_CONTAINER),
+                    ),
+                ],
+                spacing=12,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
         )
-        card.grid(row=0, column=0, sticky="ew", pady=(0, 12))
-        card.grid_columnconfigure(0, weight=1)
 
-        top = ctk.CTkFrame(card, fg_color="transparent")
-        top.grid(row=0, column=0, sticky="ew", padx=16, pady=(14, 8))
-        top.grid_columnconfigure(0, weight=1)
-
-        title_wrap = ctk.CTkFrame(top, fg_color="transparent")
-        title_wrap.grid(row=0, column=0, sticky="w")
-
-        self._det_title = ctk.CTkLabel(
-            title_wrap,
-            text="Seleccione una interfaz",
-            font=ctk.CTkFont(size=18, weight="bold"),
-            text_color=COLOR_TEXT,
+        # NavigationRail izquierdo
+        self._nav_rail = ft.NavigationRail(
+            selected_index=0,
+            label_type=ft.NavigationRailLabelType.ALL,
+            min_width=88,
+            group_alignment=-0.95,
+            bgcolor=ft.Colors.SURFACE_CONTAINER_LOW,
+            destinations=self._build_nav_destinations(),
+            on_change=self._on_nav_change,
         )
-        self._det_title.pack(anchor="w")
 
-        self._det_desc = ctk.CTkLabel(
-            title_wrap,
-            text="Haga clic en un adaptador a la izquierda para ver y editar su configuración.",
-            font=ctk.CTkFont(size=12),
-            text_color=COLOR_MUTED,
+        # Construir las páginas
+        self._interfaces_view = self._build_interfaces_view()
+        self._wifi_view = self._build_wifi_view()
+        self._profiles_view = self._build_profiles_view()
+        self._routes_view = self._build_routes_view()
+        self._diag_view = self._build_diag_view()
+
+        self._page_host = ft.Container(
+            content=self._interfaces_view,
+            expand=True,
+            padding=ft.Padding.all(20),
         )
-        self._det_desc.pack(anchor="w")
 
-        badges = ctk.CTkFrame(top, fg_color="transparent")
-        badges.grid(row=0, column=1, sticky="e")
-
-        self._det_status_badge = ctk.CTkLabel(
-            badges,
-            text="—",
-            fg_color=COLOR_CARD_ALT,
-            text_color=COLOR_MUTED,
-            corner_radius=10,
-            padx=10,
-            pady=4,
-            font=ctk.CTkFont(size=12, weight="bold"),
+        # Barra de estado discreta inferior
+        self._status_text = ft.Text(
+            "Listo",
+            size=12,
+            color=ft.Colors.ON_SURFACE_VARIANT,
+            expand=True,
         )
-        self._det_status_badge.pack(side="left", padx=(0, 6))
-
-        self._det_mode_badge = ctk.CTkLabel(
-            badges,
-            text="—",
-            fg_color=COLOR_CARD_ALT,
-            text_color=COLOR_MUTED,
-            corner_radius=10,
-            padx=10,
-            pady=4,
-            font=ctk.CTkFont(size=12, weight="bold"),
+        self._timestamp_text = ft.Text(
+            f"v{__version__}",
+            size=12,
+            color=ft.Colors.ON_SURFACE_VARIANT,
         )
-        self._det_mode_badge.pack(side="left")
+        status_bar = ft.Container(
+            bgcolor=ft.Colors.SURFACE_CONTAINER_LOW,
+            border=ft.Border.only(top=ft.BorderSide(1, ft.Colors.OUTLINE_VARIANT)),
+            padding=ft.Padding.symmetric(horizontal=20, vertical=6),
+            content=ft.Row(
+                [self._status_text, self._timestamp_text],
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
+        )
 
-        # Cuadrícula de campos informativos
-        grid_frame = ctk.CTkFrame(card, fg_color=COLOR_CARD_ALT, corner_radius=10)
-        grid_frame.grid(row=1, column=0, sticky="ew", padx=16, pady=(4, 16))
-        grid_frame.grid_columnconfigure((0, 1), weight=1)
+        body = ft.Row(
+            controls=[
+                self._nav_rail,
+                ft.VerticalDivider(width=1, thickness=1, color=ft.Colors.OUTLINE_VARIANT),
+                ft.Column(
+                    controls=[
+                        self._admin_banner,
+                        self._global_progress,
+                        self._page_host,
+                        status_bar,
+                    ],
+                    spacing=0,
+                    expand=True,
+                ),
+            ],
+            spacing=0,
+            expand=True,
+        )
 
-        info_fields = [
-            ("tipo", "Tipo de interfaz"),
-            ("ssid", "Red Wi-Fi (SSID)"),
-            ("ipv4", "Dirección IPv4"),
-            ("mask", "Máscara / Prefijo"),
-            ("gateway", "Puerta de enlace"),
-            ("dns", "Servidores DNS"),
-            ("mac", "Dirección MAC"),
-            ("speed", "Velocidad de enlace"),
-            ("traffic", "Tráfico (Env. / Rec.)"),
-            ("raw_status", "Estado del adaptador"),
+        self.page.add(body)
+
+    def _build_nav_destinations(self) -> list[ft.NavigationRailDestination]:
+        dests = [
+            ft.NavigationRailDestination(
+                icon=ft.Icons.LAN_OUTLINED,
+                selected_icon=ft.Icons.LAN,
+                label="Interfaces",
+            ),
         ]
-        self._det_values: dict[str, ctk.CTkLabel] = {}
-        for idx, (key, label_text) in enumerate(info_fields):
-            r = idx // 2
-            c = idx % 2
-            cell = ctk.CTkFrame(grid_frame, fg_color="transparent")
-            cell.grid(row=r, column=c, sticky="ew", padx=12, pady=6)
-            ctk.CTkLabel(
-                cell,
-                text=label_text,
-                font=ctk.CTkFont(size=11),
-                text_color=COLOR_MUTED,
-            ).pack(anchor="w")
-            val_lbl = ctk.CTkLabel(
-                cell,
-                text="—",
-                font=ctk.CTkFont(size=13, weight="bold"),
-                text_color=COLOR_TEXT,
-                anchor="w",
-                justify="left",
+        self._nav_keys = ["interfaces"]
+        if self._has_wifi:
+            dests.append(
+                ft.NavigationRailDestination(
+                    icon=ft.Icons.WIFI_OUTLINED,
+                    selected_icon=ft.Icons.WIFI,
+                    label="Wi-Fi",
+                )
             )
-            val_lbl.pack(anchor="w")
-            self._det_values[key] = val_lbl
-
-    def _build_interface_config_card(self) -> None:
-        card = ctk.CTkFrame(
-            self._detail_scroll,
-            fg_color=COLOR_CARD,
-            border_color=COLOR_BORDER,
-            border_width=1,
-            corner_radius=12,
+            self._nav_keys.append("wifi")
+        dests.append(
+            ft.NavigationRailDestination(
+                icon=ft.Icons.BOOKMARK_BORDER,
+                selected_icon=ft.Icons.BOOKMARK,
+                label="Perfiles",
+            )
         )
-        card.grid(row=1, column=0, sticky="ew", pady=(0, 8))
-        card.grid_columnconfigure(0, weight=1)
-
-        # Cabecera + Perfiles guardados
-        top_row = ctk.CTkFrame(card, fg_color="transparent")
-        top_row.grid(row=0, column=0, sticky="ew", padx=16, pady=(14, 10))
-        top_row.grid_columnconfigure(0, weight=1)
-
-        ctk.CTkLabel(
-            top_row,
-            text="Configuración IPv4",
-            font=ctk.CTkFont(size=15, weight="bold"),
-            text_color=COLOR_TEXT,
-        ).grid(row=0, column=0, sticky="w")
-
-        prof_bar = ctk.CTkFrame(top_row, fg_color="transparent")
-        prof_bar.grid(row=0, column=1, sticky="e")
-
-        self._profile_menu_var = ctk.StringVar(value=NO_PROFILE_LABEL)
-        self._profile_menu = ctk.CTkOptionMenu(
-            prof_bar,
-            variable=self._profile_menu_var,
-            values=[NO_PROFILE_LABEL],
-            width=175,
-            height=28,
-            fg_color=COLOR_CARD_ALT,
-            button_color=COLOR_ACCENT,
-            button_hover_color=COLOR_ACCENT_HOVER,
-            text_color=COLOR_TEXT,
-            font=ctk.CTkFont(size=12),
-            command=self._on_select_ip_profile,
+        self._nav_keys.append("profiles")
+        dests.append(
+            ft.NavigationRailDestination(
+                icon=ft.Icons.ALT_ROUTE,
+                selected_icon=ft.Icons.ALT_ROUTE,
+                label="Rutas",
+            )
         )
-        self._profile_menu.pack(side="left", padx=(0, 6))
-
-        ctk.CTkButton(
-            prof_bar,
-            text="Guardar perfil",
-            width=105,
-            height=28,
-            fg_color=COLOR_CARD_ALT,
-            hover_color=COLOR_CARD_HOVER,
-            text_color=COLOR_TEXT,
-            border_width=1,
-            border_color=COLOR_BORDER,
-            font=ctk.CTkFont(size=12),
-            command=self._on_save_ip_profile,
-        ).pack(side="left", padx=(0, 6))
-
-        ctk.CTkButton(
-            prof_bar,
-            text="Eliminar",
-            width=72,
-            height=28,
-            fg_color="transparent",
-            hover_color=COLOR_CARD_HOVER,
-            text_color=COLOR_DANGER,
-            border_width=1,
-            border_color=COLOR_BORDER,
-            font=ctk.CTkFont(size=12),
-            command=self._on_delete_ip_profile,
-        ).pack(side="left")
-
-        self._refresh_ip_profiles_menu()
-
-        # Selector DHCP / Manual
-        self._mode_seg = ctk.CTkSegmentedButton(
-            card,
-            values=[MODE_DHCP_LABEL, MODE_STATIC_LABEL],
-            command=self._on_mode_changed,
-            selected_color=COLOR_ACCENT,
-            selected_hover_color=COLOR_ACCENT_HOVER,
-            font=ctk.CTkFont(size=13, weight="bold"),
+        self._nav_keys.append("routes")
+        dests.append(
+            ft.NavigationRailDestination(
+                icon=ft.Icons.NETWORK_PING,
+                selected_icon=ft.Icons.NETWORK_PING,
+                label="Diagnóstico",
+            )
         )
-        self._mode_seg.set(MODE_DHCP_LABEL)
-        self._mode_seg.grid(row=1, column=0, sticky="ew", padx=16, pady=(0, 12))
+        self._nav_keys.append("diag")
+        return dests
 
-        # Campos manuales en 2 columnas
-        form_grid = ctk.CTkFrame(card, fg_color="transparent")
-        form_grid.grid(row=2, column=0, sticky="ew", padx=16, pady=(0, 6))
-        form_grid.grid_columnconfigure((0, 1), weight=1)
+    def _sync_navigation_rail(self) -> None:
+        self._nav_rail.destinations = self._build_nav_destinations()
+        if self._current_page_key not in self._nav_keys:
+            self._current_page_key = "interfaces"
+        self._nav_rail.selected_index = self._nav_keys.index(self._current_page_key)
+        self._apply_current_page()
 
-        self._ip_var = ctk.StringVar()
-        self._mask_var = ctk.StringVar()
-        self._gw_var = ctk.StringVar()
-        self._dns1_var = ctk.StringVar()
-        self._dns2_var = ctk.StringVar()
+    def _apply_current_page(self) -> None:
+        if self._current_page_key == "wifi" and self._has_wifi:
+            self._page_host.content = self._wifi_view
+            self.page.floating_action_button = None
+        elif self._current_page_key == "profiles":
+            self._render_profiles_page()
+            self._page_host.content = self._profiles_view
+            self.page.floating_action_button = self._save_profile_fab
+        elif self._current_page_key == "routes":
+            self._render_routes_view()
+            self._page_host.content = self._routes_view
+            self._add_route_fab.disabled = (not self._is_admin) or (self._busy_ops > 0)
+            self.page.floating_action_button = self._add_route_fab
+        elif self._current_page_key == "diag":
+            self._sync_diag_interfaces()
+            self._page_host.content = self._diag_view
+            self.page.floating_action_button = None
+        else:
+            self._page_host.content = self._interfaces_view
+            self.page.floating_action_button = None
 
-        for v in (self._ip_var, self._mask_var, self._gw_var, self._dns1_var, self._dns2_var):
-            v.trace_add("write", self._on_form_field_edited)
+    def _switch_to_page(self, key: str) -> None:
+        if key not in self._nav_keys:
+            return
+        self._current_page_key = key
+        self._nav_rail.selected_index = self._nav_keys.index(key)
+        self._apply_current_page()
+        self.page.update()
+        if key == "wifi" and not self._wifi_loaded_once:
+            self.page.run_task(self.refresh_wifi_profiles)
+        elif key == "routes" and not self._routes_loaded_once:
+            self.page.run_task(self.refresh_routes)
 
-        self._ip_entry = self._add_form_field(
-            form_grid, 0, 0, "Dirección IP", "Ej. 192.168.1.50", self._ip_var
-        )
-        self._mask_entry = self._add_form_field(
-            form_grid, 0, 1, "Máscara de subred o /prefijo", "Ej. 255.255.255.0 o /24", self._mask_var
-        )
-        self._mask_hint_label = ctk.CTkLabel(
-            form_grid,
-            text="",
-            font=ctk.CTkFont(size=11),
-            text_color=COLOR_MUTED,
-            anchor="w",
-        )
-        self._mask_hint_label.grid(row=1, column=1, sticky="w", padx=6, pady=(0, 4))
+    def _on_nav_change(self, e: ft.ControlEvent) -> None:
+        idx = e.control.selected_index
+        if idx is not None and 0 <= idx < len(self._nav_keys):
+            self._switch_to_page(self._nav_keys[idx])
 
-        self._gw_entry = self._add_form_field(
-            form_grid, 2, 0, "Puerta de enlace (opcional)", "Ej. 192.168.1.1", self._gw_var
+    # ------------------------------------------------------------------
+    # Vista 1: Interfaces de red (Master-Detail)
+    # ------------------------------------------------------------------
+    def _build_interfaces_view(self) -> ft.Control:
+        # Columna izquierda: lista de tarjetas
+        self._iface_count_badge = _badge_pill(
+            "0", ft.Colors.SECONDARY_CONTAINER, ft.Colors.ON_SECONDARY_CONTAINER
         )
-        self._dns1_entry = self._add_form_field(
-            form_grid, 2, 1, "DNS primario (opcional)", "Ej. 1.1.1.1", self._dns1_var
-        )
-        self._dns2_entry = self._add_form_field(
-            form_grid, 4, 0, "DNS secundario (opcional)", "Ej. 8.8.8.8", self._dns2_var
+        self._iface_list_col = ft.Column(
+            spacing=10,
+            scroll=ft.ScrollMode.AUTO,
+            expand=True,
         )
 
-        self._manual_entries = [
-            self._ip_entry,
-            self._mask_entry,
-            self._gw_entry,
-            self._dns1_entry,
-            self._dns2_entry,
+        left_column = ft.Container(
+            width=345,
+            content=ft.Column(
+                controls=[
+                    ft.Row(
+                        controls=[
+                            ft.Text(
+                                "Interfaces de red",
+                                size=16,
+                                weight=ft.FontWeight.W_600,
+                                expand=True,
+                            ),
+                            self._iface_count_badge,
+                        ],
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    ),
+                    ft.Container(height=4),
+                    self._iface_list_col,
+                ],
+                spacing=8,
+                expand=True,
+            ),
+        )
+
+        # Columna derecha: Detalle + Formulario IPv4
+        self._iface_detail_host = ft.Container()
+        self._config_card = self._build_ipv4_config_card()
+
+        self._iface_right_col = ft.Column(
+            controls=[
+                self._iface_detail_host,
+                self._config_card,
+            ],
+            spacing=16,
+            scroll=ft.ScrollMode.AUTO,
+            expand=True,
+        )
+
+        return ft.Row(
+            controls=[
+                left_column,
+                ft.Container(width=12),
+                self._iface_right_col,
+            ],
+            spacing=0,
+            expand=True,
+            vertical_alignment=ft.CrossAxisAlignment.STRETCH,
+        )
+
+    def _build_ipv4_config_card(self) -> ft.Control:
+        self._loaded_profile_badge = ft.Container(visible=False)
+
+        self._mode_seg = ft.SegmentedButton(
+            selected=["dhcp"],
+            allow_empty_selection=False,
+            allow_multiple_selection=False,
+            on_change=self._on_mode_changed,
+            segments=[
+                ft.Segment(
+                    value="dhcp",
+                    label=ft.Text("DHCP"),
+                    icon=ft.Icon(ft.Icons.AUTO_MODE),
+                ),
+                ft.Segment(
+                    value="static",
+                    label=ft.Text("Manual"),
+                    icon=ft.Icon(ft.Icons.TUNE),
+                ),
+            ],
+        )
+
+        field_border = ft.OutlineInputBorder(border_radius=12)
+
+        self._ip_field = ft.TextField(
+            label="Dirección IP",
+            hint_text="Ej. 192.168.1.50",
+            border=field_border,
+            text_style=ft.TextStyle(font_family=MONO_FONT),
+            on_change=self._on_form_field_change,
+            expand=True,
+        )
+        self._mask_field = ft.TextField(
+            label="Máscara o /prefijo",
+            hint_text="Ej. 255.255.255.0 o /24",
+            border=field_border,
+            text_style=ft.TextStyle(font_family=MONO_FONT),
+            on_change=self._on_form_field_change,
+            expand=True,
+        )
+        self._gw_field = ft.TextField(
+            label="Puerta de enlace (opcional)",
+            hint_text="Ej. 192.168.1.1",
+            border=field_border,
+            text_style=ft.TextStyle(font_family=MONO_FONT),
+            on_change=self._on_form_field_change,
+            expand=True,
+        )
+        self._dns1_field = ft.TextField(
+            label="DNS primario (opcional)",
+            hint_text="Ej. 1.1.1.1",
+            border=field_border,
+            text_style=ft.TextStyle(font_family=MONO_FONT),
+            on_change=self._on_form_field_change,
+            expand=True,
+        )
+        self._dns2_field = ft.TextField(
+            label="DNS secundario (opcional)",
+            hint_text="Ej. 8.8.8.8",
+            border=field_border,
+            text_style=ft.TextStyle(font_family=MONO_FONT),
+            on_change=self._on_form_field_change,
+            expand=True,
+        )
+
+        self._manual_fields = [
+            self._ip_field,
+            self._mask_field,
+            self._gw_field,
+            self._dns1_field,
+            self._dns2_field,
         ]
 
-        # Mensaje de validación en línea
-        self._validation_label = ctk.CTkLabel(
-            card,
-            text="",
-            font=ctk.CTkFont(size=12),
-            text_color=COLOR_DANGER,
-            anchor="w",
-            justify="left",
+        self._form_error_banner = ft.Text(
+            "",
+            size=12,
+            color=ft.Colors.ERROR,
+            visible=False,
         )
-        self._validation_label.grid(row=3, column=0, sticky="ew", padx=18, pady=(2, 6))
 
-        # Botones de acción
-        actions = ctk.CTkFrame(card, fg_color="transparent")
-        actions.grid(row=4, column=0, sticky="ew", padx=16, pady=(4, 16))
-
-        self._apply_btn = ctk.CTkButton(
-            actions,
-            text="Aplicar cambios",
-            height=36,
-            width=155,
-            fg_color=COLOR_ACCENT,
-            hover_color=COLOR_ACCENT_HOVER,
-            font=ctk.CTkFont(size=13, weight="bold"),
-            command=self._on_apply_config,
+        self._apply_btn = ft.FilledButton(
+            "Aplicar",
+            icon=ft.Icons.CHECK,
+            on_click=self._on_apply_clicked,
         )
-        self._apply_btn.pack(side="left", padx=(0, 10))
-
-        self._renew_btn = ctk.CTkButton(
-            actions,
-            text="Renovar IP",
-            height=36,
-            width=120,
-            fg_color=COLOR_CARD_ALT,
-            hover_color=COLOR_CARD_HOVER,
-            text_color=COLOR_TEXT,
-            border_width=1,
-            border_color=COLOR_BORDER,
-            font=ctk.CTkFont(size=12, weight="bold"),
-            command=self._on_renew_dhcp,
+        self._renew_btn = ft.OutlinedButton(
+            "Renovar IP",
+            icon=ft.Icons.SYNC,
+            on_click=self._on_renew_clicked,
         )
-        self._renew_btn.pack(side="left", padx=(0, 8))
-
-        self._release_btn = ctk.CTkButton(
-            actions,
-            text="Liberar IP",
-            height=36,
-            width=110,
-            fg_color="transparent",
-            hover_color=COLOR_CARD_HOVER,
-            text_color=COLOR_DANGER,
-            border_width=1,
-            border_color=COLOR_BORDER,
-            font=ctk.CTkFont(size=12, weight="bold"),
-            command=self._on_release_dhcp,
+        self._release_btn = ft.TextButton(
+            "Liberar IP",
+            icon=ft.Icons.LINK_OFF,
+            on_click=self._on_release_clicked,
+            style=ft.ButtonStyle(color=ft.Colors.ERROR),
         )
-        self._release_btn.pack(side="left")
+        self._action_ring = ft.ProgressRing(
+            width=20,
+            height=20,
+            stroke_width=2.5,
+            visible=False,
+        )
 
-        self._update_form_enabled_state()
+        return ft.Card(
+            variant=ft.CardVariant.OUTLINED,
+            bgcolor=ft.Colors.SURFACE_CONTAINER_LOWEST,
+            shape=ft.RoundedRectangleBorder(
+                radius=16,
+                side=ft.BorderSide(1, ft.Colors.OUTLINE_VARIANT),
+            ),
+            margin=0,
+            content=ft.Container(
+                padding=ft.Padding.all(20),
+                content=ft.Column(
+                    controls=[
+                        ft.Row(
+                            controls=[
+                                ft.Icon(ft.Icons.TUNE, color=ft.Colors.PRIMARY, size=22),
+                                ft.Text(
+                                    "Configuración IPv4",
+                                    size=16,
+                                    weight=ft.FontWeight.W_600,
+                                    expand=True,
+                                ),
+                                self._loaded_profile_badge,
+                                self._mode_seg,
+                            ],
+                            spacing=10,
+                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                        ),
+                        ft.Divider(height=1, color=ft.Colors.OUTLINE_VARIANT),
+                        ft.Row(
+                            controls=[self._ip_field, self._mask_field],
+                            spacing=14,
+                            vertical_alignment=ft.CrossAxisAlignment.START,
+                        ),
+                        ft.Row(
+                            controls=[self._gw_field, self._dns1_field],
+                            spacing=14,
+                            vertical_alignment=ft.CrossAxisAlignment.START,
+                        ),
+                        ft.Row(
+                            controls=[self._dns2_field, ft.Container(expand=True)],
+                            spacing=14,
+                            vertical_alignment=ft.CrossAxisAlignment.START,
+                        ),
+                        self._form_error_banner,
+                        ft.Row(
+                            controls=[
+                                self._apply_btn,
+                                self._renew_btn,
+                                self._release_btn,
+                                self._action_ring,
+                            ],
+                            spacing=12,
+                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                        ),
+                    ],
+                    spacing=12,
+                ),
+            ),
+        )
 
-    def _add_form_field(
+    def _build_interface_card(self, iface: NetInterface) -> ft.Control:
+        is_selected = iface.alias == self._selected_alias
+        base_bg = (
+            ft.Colors.PRIMARY_CONTAINER
+            if is_selected
+            else ft.Colors.SURFACE_CONTAINER_LOW
+        )
+        border_color = ft.Colors.PRIMARY if is_selected else ft.Colors.OUTLINE_VARIANT
+        border_width = 1.5 if is_selected else 1.0
+        title_color = ft.Colors.ON_PRIMARY_CONTAINER if is_selected else ft.Colors.ON_SURFACE
+        sub_color = (
+            ft.Colors.ON_PRIMARY_CONTAINER
+            if is_selected
+            else ft.Colors.ON_SURFACE_VARIANT
+        )
+
+        dot_color = ft.Colors.GREEN_600 if iface.status == "Up" else ft.Colors.OUTLINE
+        ip_text = (
+            f"{iface.ipv4}/{iface.prefix}"
+            if iface.ipv4 and iface.prefix is not None
+            else (iface.ipv4 or "Sin IP")
+        )
+        mode_chip = _badge_pill(
+            "DHCP" if iface.dhcp else "Estática",
+            ft.Colors.SECONDARY_CONTAINER if iface.dhcp else ft.Colors.TERTIARY_CONTAINER,
+            ft.Colors.ON_SECONDARY_CONTAINER if iface.dhcp else ft.Colors.ON_TERTIARY_CONTAINER,
+        )
+
+        title_str = iface.alias
+        if iface.type == "Wi-Fi" and iface.ssid:
+            title_str = f"{iface.alias} · {iface.ssid}"
+
+        card_container = ft.Container(
+            bgcolor=base_bg,
+            border=ft.Border.all(border_width, border_color),
+            border_radius=ft.BorderRadius.all(16),
+            padding=ft.Padding.symmetric(horizontal=16, vertical=14),
+            ink=True,
+            animate=ft.Animation(140, ft.AnimationCurve.EASE_OUT),
+            on_click=lambda _e, alias=iface.alias: self._on_select_interface(alias),
+            content=ft.Row(
+                controls=[
+                    ft.Container(
+                        width=40,
+                        height=40,
+                        border_radius=ft.BorderRadius.all(12),
+                        bgcolor=(
+                            ft.Colors.PRIMARY
+                            if is_selected
+                            else ft.Colors.SURFACE_CONTAINER_HIGH
+                        ),
+                        alignment=ft.Alignment.CENTER,
+                        content=ft.Icon(
+                            _iface_icon(iface.type),
+                            size=20,
+                            color=(
+                                ft.Colors.ON_PRIMARY
+                                if is_selected
+                                else ft.Colors.ON_SURFACE_VARIANT
+                            ),
+                        ),
+                    ),
+                    ft.Column(
+                        controls=[
+                            ft.Row(
+                                controls=[
+                                    ft.Text(
+                                        title_str,
+                                        size=14,
+                                        weight=ft.FontWeight.W_600,
+                                        color=title_color,
+                                        max_lines=1,
+                                        overflow=ft.TextOverflow.ELLIPSIS,
+                                        expand=True,
+                                    ),
+                                    mode_chip,
+                                ],
+                                spacing=8,
+                                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                            ),
+                            ft.Text(
+                                iface.description or "Sin descripción",
+                                size=12,
+                                color=sub_color,
+                                max_lines=1,
+                                overflow=ft.TextOverflow.ELLIPSIS,
+                            ),
+                            ft.Row(
+                                controls=[
+                                    ft.Container(
+                                        width=8,
+                                        height=8,
+                                        border_radius=ft.BorderRadius.all(4),
+                                        bgcolor=dot_color,
+                                    ),
+                                    ft.Text(
+                                        ip_text,
+                                        size=12,
+                                        font_family=MONO_FONT,
+                                        color=title_color,
+                                        max_lines=1,
+                                        overflow=ft.TextOverflow.ELLIPSIS,
+                                        expand=True,
+                                    ),
+                                ],
+                                spacing=6,
+                                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                            ),
+                        ],
+                        spacing=4,
+                        expand=True,
+                    ),
+                ],
+                spacing=12,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
+        )
+
+        if not is_selected:
+            def _on_hover(e: ft.ControlEvent, container: ft.Container = card_container) -> None:
+                container.bgcolor = (
+                    ft.Colors.SURFACE_CONTAINER_HIGH
+                    if e.data == "true" or e.data is True
+                    else ft.Colors.SURFACE_CONTAINER_LOW
+                )
+                container.update()
+
+            card_container.on_hover = _on_hover
+
+        return card_container
+
+    def _build_detail_tile(
         self,
-        parent: ctk.CTkFrame,
-        row: int,
-        col: int,
+        icon: ft.IconData,
         label: str,
-        placeholder: str,
-        variable: ctk.StringVar,
-    ) -> ctk.CTkEntry:
-        wrap = ctk.CTkFrame(parent, fg_color="transparent")
-        wrap.grid(row=row, column=col, sticky="ew", padx=6, pady=(4, 2))
-        wrap.grid_columnconfigure(0, weight=1)
-
-        ctk.CTkLabel(
-            wrap,
-            text=label,
-            font=ctk.CTkFont(size=12, weight="bold"),
-            text_color=COLOR_TEXT,
-        ).grid(row=0, column=0, sticky="w", pady=(0, 3))
-
-        entry = ctk.CTkEntry(
-            wrap,
-            textvariable=variable,
-            placeholder_text=placeholder,
-            height=34,
-            font=ctk.CTkFont(size=13),
-        )
-        entry.grid(row=1, column=0, sticky="ew")
-        return entry
-
-    # ------------------------------------------------------------------
-    # Vista 2: Redes Wi-Fi guardadas
-    # ------------------------------------------------------------------
-    def _build_wifi_view(self) -> None:
-        self._wifi_view.grid_columnconfigure(0, weight=0, minsize=315)
-        self._wifi_view.grid_columnconfigure(1, weight=1)
-        self._wifi_view.grid_rowconfigure(0, weight=1)
-
-        # Panel izquierdo: buscador + lista de redes
-        left = ctk.CTkFrame(
-            self._wifi_view,
-            fg_color=COLOR_CARD,
-            border_color=COLOR_BORDER,
-            border_width=1,
-            corner_radius=12,
-        )
-        left.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
-        left.grid_columnconfigure(0, weight=1)
-        left.grid_rowconfigure(2, weight=1)
-
-        top = ctk.CTkFrame(left, fg_color="transparent")
-        top.grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 6))
-        top.grid_columnconfigure(0, weight=1)
-
-        ctk.CTkLabel(
-            top,
-            text="Redes guardadas",
-            font=ctk.CTkFont(size=14, weight="bold"),
-            text_color=COLOR_TEXT,
-        ).grid(row=0, column=0, sticky="w")
-
-        self._wifi_count_label = ctk.CTkLabel(
-            top,
-            text="0",
-            fg_color=COLOR_PURPLE_BG,
-            text_color=COLOR_PURPLE_TEXT,
-            corner_radius=10,
-            padx=8,
-            pady=2,
-            font=ctk.CTkFont(size=11, weight="bold"),
-        )
-        self._wifi_count_label.grid(row=0, column=1, sticky="e")
-
-        search_entry = ctk.CTkEntry(
-            left,
-            textvariable=self._wifi_search_var,
-            placeholder_text="Buscar red Wi-Fi...",
-            height=32,
-            font=ctk.CTkFont(size=12),
-        )
-        search_entry.grid(row=1, column=0, sticky="ew", padx=12, pady=(2, 8))
-
-        self._wifi_list_scroll = ctk.CTkScrollableFrame(
-            left,
-            fg_color="transparent",
-            corner_radius=8,
-        )
-        self._wifi_list_scroll.grid(row=2, column=0, sticky="nsew", padx=8, pady=(0, 10))
-        self._wifi_list_scroll.grid_columnconfigure(0, weight=1)
-
-        # Panel derecho: detalle del perfil Wi-Fi seleccionado
-        right = ctk.CTkFrame(
-            self._wifi_view,
-            fg_color=COLOR_CARD,
-            border_color=COLOR_BORDER,
-            border_width=1,
-            corner_radius=12,
-        )
-        right.grid(row=0, column=1, sticky="nsew")
-        right.grid_columnconfigure(0, weight=1)
-
-        header = ctk.CTkFrame(right, fg_color="transparent")
-        header.grid(row=0, column=0, sticky="ew", padx=18, pady=(16, 10))
-        header.grid_columnconfigure(0, weight=1)
-
-        self._wifi_det_title = ctk.CTkLabel(
-            header,
-            text="Seleccione una red Wi-Fi",
-            font=ctk.CTkFont(size=18, weight="bold"),
-            text_color=COLOR_TEXT,
-        )
-        self._wifi_det_title.grid(row=0, column=0, sticky="w")
-
-        self._wifi_det_connected_badge = ctk.CTkLabel(
-            header,
-            text="Conectada",
-            fg_color=COLOR_GREEN_BG,
-            text_color=COLOR_GREEN_TEXT,
-            corner_radius=10,
-            padx=10,
-            pady=4,
-            font=ctk.CTkFont(size=12, weight="bold"),
-        )
-        # Se muestra solo si la red seleccionada está conectada
-
-        if not self._is_admin:
-            note = ctk.CTkFrame(
-                right,
-                fg_color=COLOR_AMBER_BG,
-                border_color=COLOR_AMBER_BORDER,
-                border_width=1,
-                corner_radius=8,
+        value: str,
+        *,
+        monospace: bool = False,
+        copy_value: Optional[str] = None,
+    ) -> ft.Control:
+        trailing: Optional[ft.Control] = None
+        if copy_value:
+            trailing = ft.IconButton(
+                icon=ft.Icons.CONTENT_COPY,
+                icon_size=18,
+                tooltip=f"Copiar {label.lower()}",
+                on_click=lambda _e, v=copy_value, lbl=label: self.page.run_task(
+                    self._copy_to_clipboard, v, f"{lbl} copiado al portapapeles"
+                ),
             )
-            note.grid(row=1, column=0, sticky="ew", padx=18, pady=(0, 10))
-            ctk.CTkLabel(
-                note,
-                text="Nota: para ver las contraseñas Wi-Fi guardadas se requieren permisos de administrador.",
-                text_color=COLOR_AMBER_TEXT,
-                font=ctk.CTkFont(size=12),
-                anchor="w",
-                justify="left",
-            ).pack(fill="x", padx=12, pady=8)
+        return ft.ListTile(
+            leading=ft.Icon(icon, size=20, color=ft.Colors.ON_SURFACE_VARIANT),
+            title=ft.Text(label, size=12, color=ft.Colors.ON_SURFACE_VARIANT),
+            subtitle=ft.Text(
+                value or "—",
+                size=14,
+                weight=ft.FontWeight.W_500,
+                color=ft.Colors.ON_SURFACE,
+                font_family=MONO_FONT if monospace else None,
+                selectable=True,
+            ),
+            trailing=trailing,
+            dense=True,
+            min_vertical_padding=2,
+            content_padding=ft.Padding.symmetric(horizontal=6, vertical=0),
+        )
 
-        info_box = ctk.CTkFrame(right, fg_color=COLOR_CARD_ALT, corner_radius=10)
-        info_box.grid(row=2, column=0, sticky="ew", padx=18, pady=(0, 14))
-        info_box.grid_columnconfigure((0, 1), weight=1)
+    def _build_interface_detail_card(self, iface: Optional[NetInterface]) -> ft.Control:
+        if iface is None:
+            return ft.Card(
+                variant=ft.CardVariant.OUTLINED,
+                bgcolor=ft.Colors.SURFACE_CONTAINER_LOWEST,
+                shape=ft.RoundedRectangleBorder(
+                    radius=16,
+                    side=ft.BorderSide(1, ft.Colors.OUTLINE_VARIANT),
+                ),
+                margin=0,
+                content=_empty_state(
+                    ft.Icons.LAN_OUTLINED,
+                    "Ninguna interfaz seleccionada",
+                    "Selecciona un adaptador de red a la izquierda para consultar su estado y editar su configuración IPv4.",
+                ),
+            )
 
-        wifi_fields = [
-            ("name", "Nombre del perfil"),
-            ("ssid", "SSID"),
-            ("auth", "Autenticación"),
-            ("cipher", "Cifrado"),
-            ("conn_mode", "Modo de conexión"),
+        status_text = "Conectado" if iface.status == "Up" else "Desconectado"
+        if iface.raw_status and iface.raw_status.lower() not in ("up", "disconnected"):
+            status_detail = f"{status_text} ({iface.raw_status})"
+        else:
+            status_detail = status_text
+
+        status_chip = _badge_pill(
+            status_text,
+            ft.Colors.PRIMARY_CONTAINER if iface.status == "Up" else ft.Colors.SURFACE_CONTAINER_HIGHEST,
+            ft.Colors.ON_PRIMARY_CONTAINER if iface.status == "Up" else ft.Colors.ON_SURFACE_VARIANT,
+            icon=ft.Icons.CHECK_CIRCLE_OUTLINE if iface.status == "Up" else ft.Icons.ERROR_OUTLINE,
+        )
+        mode_chip = _badge_pill(
+            "DHCP" if iface.dhcp else "Estática",
+            ft.Colors.SECONDARY_CONTAINER if iface.dhcp else ft.Colors.TERTIARY_CONTAINER,
+            ft.Colors.ON_SECONDARY_CONTAINER if iface.dhcp else ft.Colors.ON_TERTIARY_CONTAINER,
+        )
+
+        header_badges: list[ft.Control] = [status_chip, mode_chip]
+        if iface.is_virtual:
+            header_badges.append(
+                _badge_pill(
+                    "Virtual",
+                    ft.Colors.SURFACE_CONTAINER_HIGHEST,
+                    ft.Colors.ON_SURFACE_VARIANT,
+                )
+            )
+
+        mask_str = (
+            f"{iface.mask} (/{iface.prefix})"
+            if iface.mask and iface.prefix is not None
+            else (iface.mask or "—")
+        )
+        dns_str = ", ".join(iface.dns) if iface.dns else "—"
+        traffic_str = (
+            f"↑ {_format_bytes(iface.bytes_sent)}  ·  ↓ {_format_bytes(iface.bytes_recv)}"
+            if iface.bytes_sent is not None
+            else "—"
+        )
+        mac_copy = iface.mac if iface.mac and iface.mac != "—" else None
+        ip_copy = iface.ipv4 if iface.ipv4 else None
+
+        left_tiles: list[ft.Control] = [
+            self._build_detail_tile(ft.Icons.NETWORK_CHECK, "Estado", status_detail),
+            self._build_detail_tile(
+                ft.Icons.PUBLIC,
+                "Dirección IPv4",
+                iface.ipv4 or "Sin asignar",
+                monospace=bool(iface.ipv4),
+                copy_value=ip_copy,
+            ),
+            self._build_detail_tile(
+                ft.Icons.ROUTER,
+                "Puerta de enlace",
+                iface.gateway or "—",
+                monospace=bool(iface.gateway),
+            ),
+            self._build_detail_tile(
+                ft.Icons.MEMORY,
+                "Dirección MAC",
+                iface.mac or "—",
+                monospace=bool(mac_copy),
+                copy_value=mac_copy,
+            ),
         ]
-        self._wifi_det_values: dict[str, ctk.CTkLabel] = {}
-        for idx, (key, lbl) in enumerate(wifi_fields):
-            r = idx // 2
-            c = idx % 2
-            cell = ctk.CTkFrame(info_box, fg_color="transparent")
-            cell.grid(row=r, column=c, sticky="ew", padx=14, pady=8)
-            ctk.CTkLabel(
-                cell, text=lbl, font=ctk.CTkFont(size=11), text_color=COLOR_MUTED
-            ).pack(anchor="w")
-            v = ctk.CTkLabel(
-                cell,
-                text="—",
-                font=ctk.CTkFont(size=13, weight="bold"),
-                text_color=COLOR_TEXT,
-            )
-            v.pack(anchor="w")
-            self._wifi_det_values[key] = v
 
-        # Sección contraseña
-        pwd_card = ctk.CTkFrame(right, fg_color=COLOR_CARD_ALT, corner_radius=10)
-        pwd_card.grid(row=3, column=0, sticky="ew", padx=18, pady=(0, 16))
-        pwd_card.grid_columnconfigure(0, weight=1)
+        right_tiles: list[ft.Control] = [
+            self._build_detail_tile(ft.Icons.SPEED, "Velocidad de enlace", iface.speed or "—"),
+            self._build_detail_tile(
+                ft.Icons.TUNE,
+                "Máscara / Prefijo",
+                mask_str,
+                monospace=bool(iface.mask),
+            ),
+            self._build_detail_tile(
+                ft.Icons.DNS,
+                "Servidores DNS",
+                dns_str,
+                monospace=bool(iface.dns),
+            ),
+            self._build_detail_tile(
+                ft.Icons.SWAP_VERT,
+                "Tráfico enviado / recibido",
+                traffic_str,
+            ),
+        ]
 
-        ctk.CTkLabel(
-            pwd_card,
-            text="Contraseña de red",
-            font=ctk.CTkFont(size=12, weight="bold"),
-            text_color=COLOR_MUTED,
-        ).grid(row=0, column=0, sticky="w", padx=14, pady=(10, 4))
-
-        pwd_row = ctk.CTkFrame(pwd_card, fg_color="transparent")
-        pwd_row.grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 12))
-        pwd_row.grid_columnconfigure(0, weight=1)
-
-        self._wifi_pwd_label = ctk.CTkLabel(
-            pwd_row,
-            text="—",
-            font=ctk.CTkFont(family="Consolas", size=15, weight="bold"),
-            text_color=COLOR_TEXT,
-            anchor="w",
-        )
-        self._wifi_pwd_label.grid(row=0, column=0, sticky="ew", padx=(0, 10))
-
-        self._wifi_toggle_pwd_btn = ctk.CTkButton(
-            pwd_row,
-            text="👁 Mostrar",
-            width=105,
-            height=32,
-            fg_color=COLOR_CARD,
-            hover_color=COLOR_CARD_HOVER,
-            text_color=COLOR_TEXT,
-            border_width=1,
-            border_color=COLOR_BORDER,
-            font=ctk.CTkFont(size=12, weight="bold"),
-            state="disabled",
-            command=self._on_toggle_wifi_password,
-        )
-        self._wifi_toggle_pwd_btn.grid(row=0, column=1, padx=(0, 6))
-
-        self._wifi_copy_pwd_btn = ctk.CTkButton(
-            pwd_row,
-            text="📋 Copiar",
-            width=96,
-            height=32,
-            fg_color=COLOR_ACCENT,
-            hover_color=COLOR_ACCENT_HOVER,
-            font=ctk.CTkFont(size=12, weight="bold"),
-            state="disabled",
-            command=self._on_copy_wifi_password,
-        )
-        self._wifi_copy_pwd_btn.grid(row=0, column=2)
-
-        # Acciones del perfil Wi-Fi
-        wifi_actions = ctk.CTkFrame(right, fg_color="transparent")
-        wifi_actions.grid(row=4, column=0, sticky="ew", padx=18, pady=(0, 16))
-
-        self._wifi_connect_btn = ctk.CTkButton(
-            wifi_actions,
-            text="Conectar",
-            width=125,
-            height=36,
-            fg_color=COLOR_ACCENT,
-            hover_color=COLOR_ACCENT_HOVER,
-            font=ctk.CTkFont(size=13, weight="bold"),
-            state="disabled",
-            command=self._on_connect_wifi,
-        )
-        self._wifi_connect_btn.pack(side="left", padx=(0, 10))
-
-        self._wifi_delete_btn = ctk.CTkButton(
-            wifi_actions,
-            text="Eliminar perfil",
-            width=130,
-            height=36,
-            fg_color=COLOR_DANGER,
-            hover_color=COLOR_DANGER_HOVER,
-            font=ctk.CTkFont(size=12, weight="bold"),
-            state="disabled",
-            command=self._on_delete_wifi,
-        )
-        self._wifi_delete_btn.pack(side="left")
-
-    # ------------------------------------------------------------------
-    # Pie de página / barra de estado
-    # ------------------------------------------------------------------
-    def _build_footer(self) -> None:
-        footer = ctk.CTkFrame(self, fg_color=COLOR_CARD, corner_radius=0, height=34)
-        footer.grid(row=3, column=0, sticky="ew")
-        footer.grid_columnconfigure(1, weight=1)
-
-        self._progress_bar = ctk.CTkProgressBar(
-            footer,
-            width=110,
-            height=8,
-            mode="indeterminate",
-            progress_color=COLOR_ACCENT,
-        )
-        # Se muestra solo cuando hay una tarea en segundo plano
-
-        self._status_label = ctk.CTkLabel(
-            footer,
-            text="Listo",
-            font=ctk.CTkFont(size=11),
-            text_color=COLOR_MUTED,
-            anchor="w",
-        )
-        self._status_label.grid(row=0, column=1, sticky="w", padx=16, pady=6)
-
-        self._timestamp_label = ctk.CTkLabel(
-            footer,
-            text=f"v{__version__}",
-            font=ctk.CTkFont(size=11),
-            text_color=COLOR_MUTED,
-            anchor="e",
-        )
-        self._timestamp_label.grid(row=0, column=2, sticky="e", padx=16, pady=6)
-
-    # ------------------------------------------------------------------
-    # Gestión de estado ocupado y tareas en segundo plano
-    # ------------------------------------------------------------------
-    def _set_busy(self, busy: bool, message: str = "") -> None:
-        if busy:
-            self._busy_ops += 1
-            if self._busy_ops == 1:
-                self._progress_bar.grid(row=0, column=0, padx=(16, 0), pady=6, sticky="w")
-                self._progress_bar.start()
-            if message:
-                self._status_label.configure(text=message)
-        else:
-            self._busy_ops = max(0, self._busy_ops - 1)
-            if self._busy_ops == 0:
-                self._progress_bar.stop()
-                self._progress_bar.grid_remove()
-                self._status_label.configure(text=message or "Listo")
-            elif message:
-                self._status_label.configure(text=message)
-
-        self._update_form_enabled_state()
-
-    def _run_async(
-        self,
-        worker: Callable[[], object],
-        on_done: Callable[[object, Optional[Exception]], None],
-        status_message: str,
-    ) -> None:
-        self._set_busy(True, status_message)
-
-        def _target() -> None:
-            result: object = None
-            err: Optional[Exception] = None
-            try:
-                result = worker()
-            except Exception as exc:
-                err = exc
-            try:
-                self.after(0, lambda: self._finish_async(result, err, on_done))
-            except Exception:
-                pass
-
-        threading.Thread(target=_target, daemon=True).start()
-
-    def _finish_async(
-        self,
-        result: object,
-        err: Optional[Exception],
-        on_done: Callable[[object, Optional[Exception]], None],
-    ) -> None:
-        self._set_busy(False)
-        on_done(result, err)
-
-    # ------------------------------------------------------------------
-    # Navegación y controles del header
-    # ------------------------------------------------------------------
-    def _on_switch_view(self, tab_name: str) -> None:
-        if tab_name == TAB_WIFI:
-            self._interfaces_view.grid_forget()
-            self._wifi_view.grid(row=0, column=0, sticky="nsew")
-            if not self._wifi_loaded_once:
-                self.refresh_wifi_profiles()
-        else:
-            self._wifi_view.grid_forget()
-            self._interfaces_view.grid(row=0, column=0, sticky="nsew")
-
-    def _update_wifi_tab_visibility(self, has_wifi: bool) -> None:
-        self._has_wifi = has_wifi
-        if has_wifi:
-            self._view_switcher.grid(row=0, column=1, padx=12, pady=12, sticky="w")
-        else:
-            self._view_switcher.grid_forget()
-            if self._view_switcher.get() == TAB_WIFI:
-                self._view_switcher.set(TAB_INTERFACES)
-                self._on_switch_view(TAB_INTERFACES)
-
-    def _on_toggle_virtual(self) -> None:
-        self.refresh_interfaces(prefill_form=False)
-
-    def _on_toggle_auto_refresh(self) -> None:
-        if self._auto_refresh_var.get():
-            self._schedule_auto_refresh()
-        else:
-            self._cancel_auto_refresh()
-
-    def _schedule_auto_refresh(self) -> None:
-        self._cancel_auto_refresh()
-        if self._auto_refresh_var.get():
-            self._auto_refresh_job = self.after(5000, self._auto_refresh_tick)
-
-    def _cancel_auto_refresh(self) -> None:
-        if self._auto_refresh_job is not None:
-            try:
-                self.after_cancel(self._auto_refresh_job)
-            except Exception:
-                pass
-            self._auto_refresh_job = None
-
-    def _auto_refresh_tick(self) -> None:
-        self._auto_refresh_job = None
-        if not self._auto_refresh_var.get():
-            return
-        if not self._refresh_in_flight:
-            if self._view_switcher.get() == TAB_WIFI and self._has_wifi:
-                self.refresh_wifi_profiles()
-            else:
-                self.refresh_interfaces(prefill_form=False)
-        self._schedule_auto_refresh()
-
-    def _on_manual_refresh(self) -> None:
-        if self._view_switcher.get() == TAB_WIFI and self._has_wifi:
-            self.refresh_wifi_profiles()
-        else:
-            self.refresh_interfaces(prefill_form=not self._form_dirty)
-
-    def _on_restart_as_admin(self) -> None:
-        ok, msg = restart_as_admin()
-        if ok:
-            self._on_close()
-        else:
-            messagebox.showerror("Elevación UAC", msg, parent=self)
-
-    # ------------------------------------------------------------------
-    # Carga y renderizado de interfaces
-    # ------------------------------------------------------------------
-    def refresh_interfaces(self, prefill_form: bool = False) -> None:
-        if self._refresh_in_flight:
-            return
-        self._refresh_in_flight = True
-        include_virtual = bool(self._show_virtual_var.get())
-
-        def _work() -> tuple[list[NetInterface], bool]:
-            all_ifaces = list_interfaces(include_virtual=True)
-            has_wifi = any(i.type == "Wi-Fi" for i in all_ifaces)
-            visible = all_ifaces if include_virtual else [i for i in all_ifaces if not i.is_virtual]
-            return visible, has_wifi
-
-        def _done(result: object, err: Optional[Exception]) -> None:
-            self._refresh_in_flight = False
-            if err is not None:
-                self._status_label.configure(text=f"Error al actualizar: {err}")
-                return
-            assert isinstance(result, tuple)
-            ifaces, has_wifi = result
-            self._interfaces = ifaces
-            self._update_wifi_tab_visibility(has_wifi)
-            self._timestamp_label.configure(
-                text=f"Última actualización: {datetime.now().strftime('%H:%M:%S')}"
+        extra_rows: list[ft.Control] = []
+        if iface.type == "Wi-Fi":
+            ssid_val = iface.ssid if iface.ssid else "No conectado"
+            extra_rows.append(
+                self._build_detail_tile(ft.Icons.WIFI, "Red Wi-Fi (SSID)", ssid_val)
             )
 
-            # Mantener selección actual o elegir la primera disponible
-            aliases = [i.alias for i in ifaces]
-            selection_changed = False
-            if self._selected_alias not in aliases:
-                self._selected_alias = aliases[0] if aliases else None
-                selection_changed = True
+        # Accesos rápidos a Rutas de esta interfaz y Diagnóstico (Ping desde aquí)
+        iface_routes_count = sum(
+            1
+            for r in self._routes
+            if r.interface_index == iface.interface_index
+            and not is_multicast_or_broadcast_route(r)
+        )
+        routes_label = (
+            f"Rutas de esta interfaz ({iface_routes_count})"
+            if self._routes_loaded_once
+            else "Rutas de esta interfaz"
+        )
+        can_ping_here = iface.status == "Up" and bool(iface.ipv4)
+        quick_actions_row = ft.Row(
+            controls=[
+                ft.TextButton(
+                    routes_label,
+                    icon=ft.Icons.ALT_ROUTE,
+                    on_click=lambda _e, idx=iface.interface_index: self._open_routes_for_interface(idx),
+                ),
+                ft.FilledTonalButton(
+                    "Ping desde aquí",
+                    icon=ft.Icons.NETWORK_PING,
+                    disabled=not can_ping_here,
+                    tooltip=(
+                        f"Abrir diagnóstico usando {iface.alias} ({iface.ipv4})"
+                        if can_ping_here
+                        else "La interfaz debe estar conectada y tener dirección IPv4"
+                    ),
+                    on_click=lambda _e, alias=iface.alias: self._open_diag_for_interface(alias),
+                ),
+            ],
+            spacing=10,
+            alignment=ft.MainAxisAlignment.END,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        )
 
-            self._render_interface_cards()
-            self._render_selected_interface(prefill_form=(prefill_form or selection_changed))
-
-        self._run_async(_work, _done, "Consultando interfaces de red...")
+        return ft.Card(
+            variant=ft.CardVariant.OUTLINED,
+            bgcolor=ft.Colors.SURFACE_CONTAINER_LOWEST,
+            shape=ft.RoundedRectangleBorder(
+                radius=16,
+                side=ft.BorderSide(1, ft.Colors.OUTLINE_VARIANT),
+            ),
+            margin=0,
+            content=ft.Container(
+                padding=ft.Padding.all(20),
+                content=ft.Column(
+                    controls=[
+                        ft.Row(
+                            controls=[
+                                ft.Container(
+                                    width=42,
+                                    height=42,
+                                    border_radius=ft.BorderRadius.all(12),
+                                    bgcolor=ft.Colors.PRIMARY_CONTAINER,
+                                    alignment=ft.Alignment.CENTER,
+                                    content=ft.Icon(
+                                        _iface_icon(iface.type),
+                                        size=22,
+                                        color=ft.Colors.ON_PRIMARY_CONTAINER,
+                                    ),
+                                ),
+                                ft.Column(
+                                    controls=[
+                                        ft.Text(
+                                            iface.alias,
+                                            size=18,
+                                            weight=ft.FontWeight.W_600,
+                                        ),
+                                        ft.Text(
+                                            iface.description or "Sin descripción",
+                                            size=13,
+                                            color=ft.Colors.ON_SURFACE_VARIANT,
+                                            max_lines=2,
+                                            overflow=ft.TextOverflow.ELLIPSIS,
+                                        ),
+                                    ],
+                                    spacing=2,
+                                    expand=True,
+                                ),
+                                ft.Row(header_badges, spacing=6),
+                            ],
+                            spacing=14,
+                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                        ),
+                        ft.Divider(height=1, color=ft.Colors.OUTLINE_VARIANT),
+                        ft.Row(
+                            controls=[
+                                ft.Column(left_tiles, spacing=0, expand=True),
+                                ft.Column(right_tiles, spacing=0, expand=True),
+                            ],
+                            spacing=12,
+                            vertical_alignment=ft.CrossAxisAlignment.START,
+                        ),
+                        *extra_rows,
+                        ft.Divider(height=1, color=ft.Colors.OUTLINE_VARIANT),
+                        quick_actions_row,
+                    ],
+                    spacing=10,
+                ),
+            ),
+        )
 
     def _get_selected_interface(self) -> Optional[NetInterface]:
         if not self._selected_alias:
@@ -1141,726 +1200,2926 @@ class NetworkGUIApp(ctk.CTk):
                 return iface
         return None
 
-    def _render_interface_cards(self) -> None:
-        for child in self._cards_scroll.winfo_children():
-            child.destroy()
-
-        self._iface_count_label.configure(text=str(len(self._interfaces)))
+    def _render_interfaces_view(self, prefill_form: bool) -> None:
+        self._iface_count_badge.content.controls[0].value = str(len(self._interfaces))
 
         if not self._interfaces:
-            ctk.CTkLabel(
-                self._cards_scroll,
-                text="No se encontraron interfaces de red.\nPruebe activar 'Mostrar virtuales'.",
-                font=ctk.CTkFont(size=12),
-                text_color=COLOR_MUTED,
-                justify="center",
-            ).grid(row=0, column=0, pady=30, padx=10)
-            return
+            self._iface_list_col.controls = [
+                _empty_state(
+                    ft.Icons.LAN_OUTLINED,
+                    "Sin interfaces visibles",
+                    "No se encontraron adaptadores de red. Prueba activar 'Mostrar virtuales' en la barra superior.",
+                )
+            ]
+        else:
+            self._iface_list_col.controls = [
+                self._build_interface_card(iface) for iface in self._interfaces
+            ]
 
-        for row_idx, iface in enumerate(self._interfaces):
-            is_selected = iface.alias == self._selected_alias
-            card = ctk.CTkFrame(
-                self._cards_scroll,
-                fg_color=COLOR_CARD_HOVER if is_selected else COLOR_CARD_ALT,
-                border_color=COLOR_ACCENT if is_selected else COLOR_BORDER,
-                border_width=2 if is_selected else 1,
-                corner_radius=10,
-                cursor="hand2",
-            )
-            card.grid(row=row_idx, column=0, sticky="ew", pady=(0, 8))
-            card.grid_columnconfigure(1, weight=1)
+        selected = self._get_selected_interface()
+        self._iface_detail_host.content = self._build_interface_detail_card(selected)
+        self._config_card.visible = selected is not None
 
-            # Fila 1: icono + nombre + insignia DHCP/Estática
-            icon_lbl = ctk.CTkLabel(
-                card,
-                text=_iface_icon(iface.type),
-                font=ctk.CTkFont(size=20),
-                width=30,
-            )
-            icon_lbl.grid(row=0, column=0, rowspan=2, padx=(10, 8), pady=10, sticky="n")
-
-            title_text = iface.alias
-            if iface.type == "Wi-Fi" and iface.ssid:
-                title_text = f"{iface.alias} ({iface.ssid})"
-            name_lbl = ctk.CTkLabel(
-                card,
-                text=title_text,
-                font=ctk.CTkFont(size=13, weight="bold"),
-                text_color=COLOR_TEXT,
-                anchor="w",
-            )
-            name_lbl.grid(row=0, column=1, sticky="ew", padx=(0, 6), pady=(9, 0))
-
-            mode_badge = ctk.CTkLabel(
-                card,
-                text="DHCP" if iface.dhcp else "Estática",
-                fg_color=COLOR_BLUE_BG if iface.dhcp else COLOR_PURPLE_BG,
-                text_color=COLOR_BLUE_TEXT if iface.dhcp else COLOR_PURPLE_TEXT,
-                corner_radius=8,
-                padx=7,
-                pady=1,
-                font=ctk.CTkFont(size=10, weight="bold"),
-            )
-            mode_badge.grid(row=0, column=2, sticky="e", padx=(0, 10), pady=(9, 0))
-
-            # Fila 2: punto de estado + IP
-            meta_row = ctk.CTkFrame(card, fg_color="transparent")
-            meta_row.grid(row=1, column=1, columnspan=2, sticky="ew", padx=(0, 10), pady=(2, 9))
-
-            dot_color = COLOR_GREEN if iface.status == "Up" else COLOR_GREY_DOT
-            dot_lbl = ctk.CTkLabel(
-                meta_row,
-                text="●",
-                text_color=dot_color,
-                font=ctk.CTkFont(size=11),
-            )
-            dot_lbl.pack(side="left", padx=(0, 5))
-
-            ip_display = (
-                f"{iface.ipv4}/{iface.prefix}"
-                if iface.ipv4 and iface.prefix is not None
-                else (iface.ipv4 or "Sin IP")
-            )
-            status_word = "Conectado" if iface.status == "Up" else "Desconectado"
-            meta_lbl = ctk.CTkLabel(
-                meta_row,
-                text=f"{status_word} · {ip_display}",
-                font=ctk.CTkFont(size=11),
-                text_color=COLOR_MUTED,
-                anchor="w",
-            )
-            meta_lbl.pack(side="left", fill="x", expand=True)
-
-            # Enlazar clic a toda la tarjeta y sus hijos
-            alias_copy = iface.alias
-            for widget in (card, icon_lbl, name_lbl, mode_badge, meta_row, dot_lbl, meta_lbl):
-                widget.bind("<Button-1>", lambda _e, a=alias_copy: self._on_select_interface(a))
+        if selected is not None and prefill_form:
+            self._prefill_form_from_interface(selected)
+        else:
+            self._update_form_state()
 
     def _on_select_interface(self, alias: str) -> None:
         if alias == self._selected_alias:
             return
         self._selected_alias = alias
-        self._render_interface_cards()
-        self._render_selected_interface(prefill_form=True)
-
-    def _render_selected_interface(self, prefill_form: bool) -> None:
-        iface = self._get_selected_interface()
-        if iface is None:
-            self._det_title.configure(text="Ninguna interfaz seleccionada")
-            self._det_desc.configure(text="No hay adaptadores disponibles para mostrar.")
-            self._det_status_badge.configure(text="—", fg_color=COLOR_CARD_ALT, text_color=COLOR_MUTED)
-            self._det_mode_badge.configure(text="—", fg_color=COLOR_CARD_ALT, text_color=COLOR_MUTED)
-            for lbl in self._det_values.values():
-                lbl.configure(text="—")
-            self._update_form_enabled_state()
-            return
-
-        self._det_title.configure(text=f"{_iface_icon(iface.type)}  {iface.alias}")
-        self._det_desc.configure(text=iface.description or "Sin descripción")
-
-        if iface.status == "Up":
-            self._det_status_badge.configure(
-                text="● Conectado", fg_color=COLOR_GREEN_BG, text_color=COLOR_GREEN_TEXT
-            )
-        else:
-            self._det_status_badge.configure(
-                text="● Desconectado", fg_color=COLOR_CARD_ALT, text_color=COLOR_MUTED
-            )
-
-        if iface.dhcp:
-            self._det_mode_badge.configure(
-                text="DHCP", fg_color=COLOR_BLUE_BG, text_color=COLOR_BLUE_TEXT
-            )
-        else:
-            self._det_mode_badge.configure(
-                text="Estática", fg_color=COLOR_PURPLE_BG, text_color=COLOR_PURPLE_TEXT
-            )
-
-        tipo_str = f"{iface.type} (Virtual)" if iface.is_virtual else iface.type
-        ssid_str = iface.ssid if iface.type == "Wi-Fi" and iface.ssid else (
-            "No conectado" if iface.type == "Wi-Fi" else "No aplica"
-        )
-        mask_str = (
-            f"{iface.mask} (/{iface.prefix})"
-            if iface.mask and iface.prefix is not None
-            else (iface.mask or "—")
-        )
-        dns_str = ", ".join(iface.dns) if iface.dns else "—"
-        traffic_str = (
-            f"↑ {_format_bytes(iface.bytes_sent)}  /  ↓ {_format_bytes(iface.bytes_recv)}"
-            if iface.bytes_sent is not None
-            else "—"
-        )
-
-        self._det_values["tipo"].configure(text=tipo_str)
-        self._det_values["ssid"].configure(text=ssid_str)
-        self._det_values["ipv4"].configure(text=iface.ipv4 or "—")
-        self._det_values["mask"].configure(text=mask_str)
-        self._det_values["gateway"].configure(text=iface.gateway or "—")
-        self._det_values["dns"].configure(text=dns_str)
-        self._det_values["mac"].configure(text=iface.mac or "—")
-        self._det_values["speed"].configure(text=iface.speed or "—")
-        self._det_values["traffic"].configure(text=traffic_str)
-        self._det_values["raw_status"].configure(text=iface.raw_status or iface.status)
-
-        if prefill_form:
-            self._prefill_form_from_interface(iface)
-        self._update_form_enabled_state()
+        self._render_interfaces_view(prefill_form=True)
+        self.page.update()
 
     def _prefill_form_from_interface(self, iface: NetInterface) -> None:
         self._suppress_form_dirty = True
         try:
-            self._mode_seg.set(MODE_DHCP_LABEL if iface.dhcp else MODE_STATIC_LABEL)
-            self._ip_var.set(iface.ipv4 or "")
-            self._mask_var.set(iface.mask or (f"/{iface.prefix}" if iface.prefix is not None else ""))
-            self._gw_var.set(iface.gateway or "")
-            self._dns1_var.set(iface.dns[0] if len(iface.dns) >= 1 else "")
-            self._dns2_var.set(iface.dns[1] if len(iface.dns) >= 2 else "")
-            self._profile_menu_var.set(NO_PROFILE_LABEL)
-            self._validation_label.configure(text="")
+            self._mode_seg.selected = ["dhcp" if iface.dhcp else "static"]
+            self._ip_field.value = iface.ipv4 or ""
+            self._mask_field.value = (
+                iface.mask or (f"/{iface.prefix}" if iface.prefix is not None else "")
+            )
+            self._gw_field.value = iface.gateway or ""
+            self._dns1_field.value = iface.dns[0] if len(iface.dns) >= 1 else ""
+            self._dns2_field.value = iface.dns[1] if len(iface.dns) >= 2 else ""
             self._form_dirty = False
-            self._update_mask_hint()
+            self._validation_touched = False
+            self._loaded_profile_name = None
+            self._loaded_profile_badge.visible = False
         finally:
             self._suppress_form_dirty = False
-        self._update_form_enabled_state()
+        self._update_form_state()
 
-    # ------------------------------------------------------------------
-    # Formulario IPv4 y perfiles predefinidos
-    # ------------------------------------------------------------------
-    def _on_mode_changed(self, _value: str) -> None:
+    def _current_mode(self) -> str:
+        sel = self._mode_seg.selected
+        if sel and "static" in sel:
+            return "static"
+        return "dhcp"
+
+    def _on_mode_changed(self, _e: ft.ControlEvent) -> None:
         if not self._suppress_form_dirty:
             self._form_dirty = True
-        self._validation_label.configure(text="")
-        self._update_form_enabled_state()
+        self._update_form_state()
+        self.page.update()
 
-    def _on_form_field_edited(self, *_args: object) -> None:
+    def _on_form_field_change(self, _e: ft.ControlEvent) -> None:
         if not self._suppress_form_dirty:
             self._form_dirty = True
-        self._update_mask_hint()
-        if self._validation_label.cget("text"):
-            self._validation_label.configure(text="")
+            self._validation_touched = True
+        self._update_form_state()
+        self.page.update()
 
-    def _update_mask_hint(self) -> None:
-        raw = self._mask_var.get().strip()
-        if not raw:
-            self._mask_hint_label.configure(text="", text_color=COLOR_MUTED)
-            return
-        try:
-            mask_str, prefix = parse_mask_or_prefix(raw)
-            self._mask_hint_label.configure(
-                text=f"Equivalente: {mask_str} (/{prefix})",
-                text_color=COLOR_MUTED,
-            )
-        except ValueError:
-            self._mask_hint_label.configure(
-                text="Formato esperado: 255.255.255.0 o /24",
-                text_color=COLOR_DANGER,
-            )
+    def _clear_field_errors(self) -> None:
+        for fld in self._manual_fields:
+            fld.error = None
+        self._mask_field.helper = None
+        self._form_error_banner.value = ""
+        self._form_error_banner.visible = False
 
-    def _update_form_enabled_state(self) -> None:
+    def _validate_manual_form(self, show_errors: bool) -> tuple[bool, str]:
+        """Valida los campos manuales usando netconfig.validate_static_config."""
+        self._clear_field_errors()
+
+        mask_raw = (self._mask_field.value or "").strip()
+        if mask_raw:
+            try:
+                norm_mask, norm_prefix = parse_mask_or_prefix(mask_raw)
+                self._mask_field.helper = f"Equivalente: {norm_mask} (/{norm_prefix})"
+            except ValueError:
+                pass
+
+        ok, msg, cfg = validate_static_config(
+            self._ip_field.value or "",
+            self._mask_field.value or "",
+            self._gw_field.value or "",
+            self._dns1_field.value or "",
+            self._dns2_field.value or "",
+        )
+        if ok and cfg is not None:
+            self._mask_field.helper = f"Equivalente: {cfg.mask} (/{cfg.prefix})"
+            return True, msg
+
+        if show_errors:
+            low = msg.lower()
+            if "puerta de enlace" in low:
+                self._gw_field.error = msg
+            elif "dns secundario" in low:
+                self._dns2_field.error = msg
+            elif "dns primario" in low:
+                self._dns1_field.error = msg
+            elif "máscara" in low or "mascara" in low or "prefijo" in low:
+                self._mask_field.error = msg
+            elif (
+                "dirección ip" in low
+                or "direccion ip" in low
+                or "dirección de red" in low
+                or "broadcast" in low
+            ):
+                self._ip_field.error = msg
+            else:
+                self._form_error_banner.value = msg
+                self._form_error_banner.visible = True
+
+        return False, msg
+
+    def _update_form_state(self) -> None:
         has_iface = self._get_selected_interface() is not None
-        is_manual = self._mode_seg.get() == MODE_STATIC_LABEL
+        is_static = self._current_mode() == "static"
         busy = self._busy_ops > 0
 
-        entry_state = "normal" if (has_iface and is_manual and not busy) else "disabled"
-        for entry in self._manual_entries:
-            entry.configure(state=entry_state)
+        for fld in self._manual_fields:
+            fld.disabled = not (has_iface and is_static and not busy)
+
+        self._mode_seg.disabled = not (has_iface and not busy)
+
+        form_valid = True
+        if is_static and has_iface:
+            any_filled = any((f.value or "").strip() for f in self._manual_fields)
+            form_valid, _ = self._validate_manual_form(
+                show_errors=(self._validation_touched or any_filled)
+            )
+        else:
+            self._clear_field_errors()
 
         can_write = has_iface and self._is_admin and not busy
-        btn_state = "normal" if can_write else "disabled"
-        self._apply_btn.configure(state=btn_state)
-        self._renew_btn.configure(state=btn_state)
-        self._release_btn.configure(state=btn_state)
+        self._apply_btn.disabled = not (can_write and (form_valid if is_static else True))
+        self._renew_btn.disabled = not can_write
+        self._release_btn.disabled = not can_write
+        self._action_ring.visible = busy
 
-    def _refresh_ip_profiles_menu(self) -> None:
-        self._ip_profiles = load_ip_profiles()
-        names = [NO_PROFILE_LABEL, *sorted(self._ip_profiles.keys(), key=str.lower)]
-        self._profile_menu.configure(values=names)
-        if self._profile_menu_var.get() not in names:
-            self._profile_menu_var.set(NO_PROFILE_LABEL)
-
-    def _on_select_ip_profile(self, choice: str) -> None:
-        if choice == NO_PROFILE_LABEL:
-            return
-        prof = self._ip_profiles.get(choice)
-        if not prof:
-            return
-        self._suppress_form_dirty = True
-        try:
-            self._mode_seg.set(MODE_DHCP_LABEL if prof.mode == "dhcp" else MODE_STATIC_LABEL)
-            self._ip_var.set(prof.ip)
-            self._mask_var.set(prof.mask)
-            self._gw_var.set(prof.gateway)
-            self._dns1_var.set(prof.dns1)
-            self._dns2_var.set(prof.dns2)
-            self._validation_label.configure(text="")
-            self._update_mask_hint()
-        finally:
-            self._suppress_form_dirty = False
-        self._form_dirty = True
-        self._update_form_enabled_state()
-
-    def _on_save_ip_profile(self) -> None:
-        mode = "dhcp" if self._mode_seg.get() == MODE_DHCP_LABEL else "static"
-        if mode == "static":
-            ok, msg, _ = validate_static_config(
-                self._ip_var.get(),
-                self._mask_var.get(),
-                self._gw_var.get(),
-                self._dns1_var.get(),
-                self._dns2_var.get(),
-            )
-            if not ok:
-                self._validation_label.configure(text=msg)
-                messagebox.showwarning("Perfil no válido", msg, parent=self)
-                return
-
-        dialog = ctk.CTkInputDialog(
-            text="Nombre para el perfil de red:",
-            title="Guardar perfil",
-        )
-        name = (dialog.get_input() or "").strip()
-        if not name:
-            return
-
-        prof = NetworkProfile(
-            name=name,
-            mode=mode,
-            ip=self._ip_var.get().strip(),
-            mask=self._mask_var.get().strip(),
-            gateway=self._gw_var.get().strip(),
-            dns1=self._dns1_var.get().strip(),
-            dns2=self._dns2_var.get().strip(),
-        )
-        try:
-            save_ip_profile(prof)
-            self._refresh_ip_profiles_menu()
-            self._profile_menu_var.set(name)
-            self._status_label.configure(text=f'Perfil "{name}" guardado.')
-        except Exception as exc:
-            messagebox.showerror("Error al guardar perfil", str(exc), parent=self)
-
-    def _on_delete_ip_profile(self) -> None:
-        selected = self._profile_menu_var.get()
-        if not selected or selected == NO_PROFILE_LABEL:
-            messagebox.showinfo(
-                "Eliminar perfil",
-                "Seleccione primero un perfil guardado en el desplegable.",
-                parent=self,
-            )
-            return
-        if not messagebox.askyesno(
-            "Confirmar eliminación",
-            f'¿Desea eliminar el perfil guardado "{selected}"?',
-            parent=self,
-        ):
-            return
-        delete_ip_profile(selected)
-        self._refresh_ip_profiles_menu()
-        self._status_label.configure(text=f'Perfil "{selected}" eliminado.')
-
-    def _on_apply_config(self) -> None:
+    # ------------------------------------------------------------------
+    # Acciones IPv4 (Aplicar, Renovar, Liberar)
+    # ------------------------------------------------------------------
+    def _on_apply_clicked(self, _e: ft.ControlEvent) -> None:
         iface = self._get_selected_interface()
-        if iface is None:
-            return
-        if not self._is_admin:
-            messagebox.showwarning(
-                "Permisos insuficientes",
-                "Debe ejecutar NetworkGUI como administrador para aplicar cambios.",
-                parent=self,
-            )
+        if iface is None or not self._is_admin:
             return
 
         alias = iface.alias
-        is_dhcp = self._mode_seg.get() == MODE_DHCP_LABEL
+        iface_index = iface.interface_index
+        is_dhcp = self._current_mode() == "dhcp"
 
         if is_dhcp:
-            confirmed = messagebox.askyesno(
-                "Confirmar cambio a DHCP",
-                f'¿Configurar la interfaz "{alias}" en modo DHCP (IP y DNS automáticos)?',
-                parent=self,
+            summary = ft.Column(
+                controls=[
+                    ft.Text(f'Se configurará la interfaz "{alias}" para obtener IP y DNS automáticamente mediante DHCP.'),
+                ],
+                tight=True,
+                spacing=8,
             )
-            if not confirmed:
-                return
+            self._open_confirm_dialog(
+                title="Confirmar cambio a DHCP",
+                content=summary,
+                confirm_label="Aplicar DHCP",
+                on_confirm=lambda: self.page.run_task(
+                    self._apply_dhcp_task, alias, iface_index
+                ),
+            )
+            return
 
-            def _work() -> tuple[bool, str]:
-                return set_dhcp(alias, iface.interface_index)
+        self._validation_touched = True
+        ok, msg, cfg = validate_static_config(
+            self._ip_field.value or "",
+            self._mask_field.value or "",
+            self._gw_field.value or "",
+            self._dns1_field.value or "",
+            self._dns2_field.value or "",
+        )
+        if not ok or cfg is None:
+            self._validate_manual_form(show_errors=True)
+            self.page.update()
+            return
 
-            status_msg = f'Aplicando DHCP en "{alias}"...'
+        summary = ft.Column(
+            controls=[
+                ft.Text(f'¿Aplicar la siguiente configuración estática en "{alias}"?'),
+                ft.Container(
+                    bgcolor=ft.Colors.SURFACE_CONTAINER_HIGH,
+                    border_radius=ft.BorderRadius.all(12),
+                    padding=ft.Padding.all(14),
+                    content=ft.Column(
+                        controls=[
+                            self._summary_row("Dirección IP", cfg.ip, mono=True),
+                            self._summary_row("Máscara", f"{cfg.mask} (/{cfg.prefix})", mono=True),
+                            self._summary_row("Puerta de enlace", cfg.gateway or "(ninguna)", mono=bool(cfg.gateway)),
+                            self._summary_row("DNS primario", cfg.dns1 or "(ninguno)", mono=bool(cfg.dns1)),
+                            self._summary_row("DNS secundario", cfg.dns2 or "(ninguno)", mono=bool(cfg.dns2)),
+                        ],
+                        spacing=6,
+                        tight=True,
+                    ),
+                ),
+            ],
+            tight=True,
+            spacing=12,
+        )
+
+        self._open_confirm_dialog(
+            title="Confirmar configuración estática",
+            content=summary,
+            confirm_label="Aplicar cambios",
+            on_confirm=lambda: self.page.run_task(
+                self._apply_static_task,
+                alias,
+                iface_index,
+                cfg.ip,
+                cfg.mask,
+                cfg.gateway,
+                cfg.dns1,
+                cfg.dns2,
+            ),
+        )
+
+    def _summary_row(self, label: str, value: str, *, mono: bool = False) -> ft.Row:
+        return ft.Row(
+            controls=[
+                ft.Text(f"{label}:", size=13, color=ft.Colors.ON_SURFACE_VARIANT, width=135),
+                ft.Text(
+                    value,
+                    size=13,
+                    weight=ft.FontWeight.W_600,
+                    font_family=MONO_FONT if mono else None,
+                ),
+            ],
+            spacing=8,
+        )
+
+    async def _apply_dhcp_task(self, alias: str, iface_index: int) -> None:
+        self._set_busy(True, f'Aplicando DHCP en "{alias}"...')
+        try:
+            ok, msg = await asyncio.to_thread(set_dhcp, alias, iface_index)
+        except Exception as exc:
+            ok, msg = False, str(exc)
+        finally:
+            self._set_busy(False)
+
+        if ok:
+            self._form_dirty = False
+            self._show_snack(msg)
+            await self.refresh_interfaces(prefill_form=True)
         else:
-            ok, msg, cfg = validate_static_config(
-                self._ip_var.get(),
-                self._mask_var.get(),
-                self._gw_var.get(),
-                self._dns1_var.get(),
-                self._dns2_var.get(),
-            )
-            if not ok or cfg is None:
-                self._validation_label.configure(text=msg)
-                return
+            self._show_error_dialog("Error al aplicar DHCP", msg)
+            await self.refresh_interfaces(prefill_form=False)
 
-            self._validation_label.configure(text="")
-            details_lines = [
-                f'Interfaz: {alias}',
-                f'IP: {cfg.ip}',
-                f'Máscara: {cfg.mask} (/{cfg.prefix})',
-                f'Puerta de enlace: {cfg.gateway or "(ninguna)"}',
-                f'DNS primario: {cfg.dns1 or "(ninguno)"}',
-                f'DNS secundario: {cfg.dns2 or "(ninguno)"}',
-            ]
-            confirmed = messagebox.askyesno(
-                "Confirmar configuración estática",
-                "¿Aplicar los siguientes parámetros?\n\n" + "\n".join(details_lines),
-                parent=self,
+    async def _apply_static_task(
+        self,
+        alias: str,
+        iface_index: int,
+        ip: str,
+        mask: str,
+        gateway: str,
+        dns1: str,
+        dns2: str,
+    ) -> None:
+        self._set_busy(True, f'Aplicando IP estática en "{alias}"...')
+        try:
+            ok, msg = await asyncio.to_thread(
+                set_static,
+                alias,
+                ip,
+                mask,
+                gateway,
+                dns1,
+                dns2,
+                index=iface_index,
             )
-            if not confirmed:
-                return
+        except Exception as exc:
+            ok, msg = False, str(exc)
+        finally:
+            self._set_busy(False)
 
-            def _work() -> tuple[bool, str]:
-                return set_static(
-                    alias,
-                    cfg.ip,
-                    cfg.mask,
-                    cfg.gateway,
-                    cfg.dns1,
-                    cfg.dns2,
-                    index=iface.interface_index,
+        if ok:
+            self._form_dirty = False
+            self._show_snack(msg)
+            await self.refresh_interfaces(prefill_form=True)
+        else:
+            self._show_error_dialog("Error al aplicar configuración estática", msg)
+            await self.refresh_interfaces(prefill_form=False)
+
+    def _on_renew_clicked(self, _e: ft.ControlEvent) -> None:
+        iface = self._get_selected_interface()
+        if iface is None or not self._is_admin:
+            return
+        alias = iface.alias
+        self._open_confirm_dialog(
+            title="Renovar IP (DHCP)",
+            content=ft.Text(f'¿Ejecutar ipconfig /renew en la interfaz "{alias}"?'),
+            confirm_label="Renovar IP",
+            on_confirm=lambda: self.page.run_task(self._renew_dhcp_task, alias),
+        )
+
+    async def _renew_dhcp_task(self, alias: str) -> None:
+        self._set_busy(True, f'Renovando IP en "{alias}"...')
+        try:
+            ok, msg = await asyncio.to_thread(renew_dhcp, alias)
+        except Exception as exc:
+            ok, msg = False, str(exc)
+        finally:
+            self._set_busy(False)
+
+        if ok:
+            self._show_snack(f'Concesión DHCP renovada en "{alias}".')
+        else:
+            self._show_error_dialog("Error al renovar DHCP", msg)
+        await self.refresh_interfaces(prefill_form=not self._form_dirty)
+
+    def _on_release_clicked(self, _e: ft.ControlEvent) -> None:
+        iface = self._get_selected_interface()
+        if iface is None or not self._is_admin:
+            return
+        alias = iface.alias
+        self._open_confirm_dialog(
+            title="Liberar IP (DHCP)",
+            content=ft.Text(
+                f'¿Liberar la dirección IP actual de "{alias}"? Esto desconectará temporalmente la red.'
+            ),
+            confirm_label="Liberar IP",
+            destructive=True,
+            on_confirm=lambda: self.page.run_task(self._release_dhcp_task, alias),
+        )
+
+    async def _release_dhcp_task(self, alias: str) -> None:
+        self._set_busy(True, f'Liberando IP en "{alias}"...')
+        try:
+            ok, msg = await asyncio.to_thread(release_dhcp, alias)
+        except Exception as exc:
+            ok, msg = False, str(exc)
+        finally:
+            self._set_busy(False)
+
+        if ok:
+            self._show_snack(f'Concesión DHCP liberada en "{alias}".')
+        else:
+            self._show_error_dialog("Error al liberar IP", msg)
+        await self.refresh_interfaces(prefill_form=not self._form_dirty)
+
+    # ------------------------------------------------------------------
+    # Vista 2: Redes Wi-Fi guardadas
+    # ------------------------------------------------------------------
+    def _build_wifi_view(self) -> ft.Control:
+        self._wifi_count_badge = _badge_pill(
+            "0", ft.Colors.SECONDARY_CONTAINER, ft.Colors.ON_SECONDARY_CONTAINER
+        )
+        self._wifi_clear_btn = ft.IconButton(
+            icon=ft.Icons.CLOSE,
+            icon_size=18,
+            visible=False,
+            tooltip="Limpiar búsqueda",
+            on_click=self._on_clear_wifi_search,
+        )
+        self._wifi_search_field = ft.TextField(
+            hint_text="Buscar red Wi-Fi...",
+            prefix_icon=ft.Icons.SEARCH,
+            suffix=self._wifi_clear_btn,
+            border=ft.OutlineInputBorder(border_radius=28),
+            dense=True,
+            on_change=self._on_wifi_search_change,
+        )
+        self._wifi_list_col = ft.Column(
+            spacing=10,
+            scroll=ft.ScrollMode.AUTO,
+            expand=True,
+        )
+
+        left = ft.Container(
+            width=345,
+            content=ft.Column(
+                controls=[
+                    ft.Row(
+                        controls=[
+                            ft.Text(
+                                "Redes Wi-Fi guardadas",
+                                size=16,
+                                weight=ft.FontWeight.W_600,
+                                expand=True,
+                            ),
+                            self._wifi_count_badge,
+                        ],
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    ),
+                    self._wifi_search_field,
+                    self._wifi_list_col,
+                ],
+                spacing=12,
+                expand=True,
+            ),
+        )
+
+        self._wifi_detail_host = ft.Column(
+            controls=[
+                ft.Card(
+                    variant=ft.CardVariant.OUTLINED,
+                    bgcolor=ft.Colors.SURFACE_CONTAINER_LOWEST,
+                    shape=ft.RoundedRectangleBorder(
+                        radius=16,
+                        side=ft.BorderSide(1, ft.Colors.OUTLINE_VARIANT),
+                    ),
+                    margin=0,
+                    content=_empty_state(
+                        ft.Icons.WIFI_OUTLINED,
+                        "Selecciona una red Wi-Fi",
+                        "Haz clic en un perfil guardado para consultar sus detalles, contraseña y opciones de conexión.",
+                    ),
                 )
+            ],
+            scroll=ft.ScrollMode.AUTO,
+            expand=True,
+        )
 
-            status_msg = f'Aplicando IP estática en "{alias}"...'
+        return ft.Row(
+            controls=[
+                left,
+                ft.Container(width=12),
+                self._wifi_detail_host,
+            ],
+            spacing=0,
+            expand=True,
+            vertical_alignment=ft.CrossAxisAlignment.STRETCH,
+        )
 
-        def _done(result: object, err: Optional[Exception]) -> None:
-            if err is not None:
-                messagebox.showerror("Error inesperado", str(err), parent=self)
-                return
-            assert isinstance(result, tuple)
-            ok_res, msg_res = result
-            if ok_res:
-                messagebox.showinfo("Configuración aplicada", msg_res, parent=self)
-                self._form_dirty = False
-                self.refresh_interfaces(prefill_form=True)
+    def _on_wifi_search_change(self, e: ft.ControlEvent) -> None:
+        self._wifi_search_query = (e.control.value or "").strip()
+        self._wifi_clear_btn.visible = bool(self._wifi_search_query)
+        self._render_wifi_list()
+        self.page.update()
+
+    def _on_clear_wifi_search(self, _e: ft.ControlEvent) -> None:
+        self._wifi_search_field.value = ""
+        self._wifi_search_query = ""
+        self._wifi_clear_btn.visible = False
+        self._render_wifi_list()
+        self.page.update()
+
+    def _build_wifi_card(self, name: str) -> ft.Control:
+        is_selected = name == self._selected_wifi_name
+        is_connected = name in self._wifi_connected_ssids
+        cached = self._wifi_details_cache.get(name)
+
+        base_bg = (
+            ft.Colors.PRIMARY_CONTAINER
+            if is_selected
+            else ft.Colors.SURFACE_CONTAINER_LOW
+        )
+        border_color = ft.Colors.PRIMARY if is_selected else ft.Colors.OUTLINE_VARIANT
+        border_width = 1.5 if is_selected else 1.0
+        title_color = ft.Colors.ON_PRIMARY_CONTAINER if is_selected else ft.Colors.ON_SURFACE
+        sub_color = (
+            ft.Colors.ON_PRIMARY_CONTAINER
+            if is_selected
+            else ft.Colors.ON_SURFACE_VARIANT
+        )
+
+        if cached is not None:
+            if cached.cipher and cached.cipher.lower() not in ("desconocido", "ninguno", "none"):
+                subtitle = f"{cached.authentication} · {cached.cipher}"
             else:
-                messagebox.showerror("Error al aplicar configuración", msg_res, parent=self)
-                self.refresh_interfaces(prefill_form=False)
+                subtitle = cached.authentication or "Perfil guardado"
+        else:
+            subtitle = "Red conectada actualmente" if is_connected else "Perfil Wi-Fi guardado"
 
-        self._run_async(_work, _done, status_msg)
-
-    def _on_renew_dhcp(self) -> None:
-        iface = self._get_selected_interface()
-        if iface is None or not self._is_admin:
-            return
-        alias = iface.alias
-        if not messagebox.askyesno(
-            "Renovar IP (DHCP)",
-            f'¿Ejecutar ipconfig /renew en "{alias}"?',
-            parent=self,
-        ):
-            return
-
-        def _done(result: object, err: Optional[Exception]) -> None:
-            if err is not None:
-                messagebox.showerror("Error", str(err), parent=self)
-                return
-            assert isinstance(result, tuple)
-            ok_res, msg_res = result
-            if ok_res:
-                messagebox.showinfo("Renovación DHCP", msg_res, parent=self)
-            else:
-                messagebox.showerror("Error al renovar DHCP", msg_res, parent=self)
-            self.refresh_interfaces(prefill_form=not self._form_dirty)
-
-        self._run_async(lambda: renew_dhcp(alias), _done, f'Renovando IP en "{alias}"...')
-
-    def _on_release_dhcp(self) -> None:
-        iface = self._get_selected_interface()
-        if iface is None or not self._is_admin:
-            return
-        alias = iface.alias
-        if not messagebox.askyesno(
-            "Liberar IP (DHCP)",
-            f'¿Liberar la dirección IP actual de "{alias}"? Esto desconectará temporalmente la red.',
-            parent=self,
-        ):
-            return
-
-        def _done(result: object, err: Optional[Exception]) -> None:
-            if err is not None:
-                messagebox.showerror("Error", str(err), parent=self)
-                return
-            assert isinstance(result, tuple)
-            ok_res, msg_res = result
-            if ok_res:
-                messagebox.showinfo("IP liberada", msg_res, parent=self)
-            else:
-                messagebox.showerror("Error al liberar IP", msg_res, parent=self)
-            self.refresh_interfaces(prefill_form=not self._form_dirty)
-
-        self._run_async(lambda: release_dhcp(alias), _done, f'Liberando IP en "{alias}"...')
-
-    # ------------------------------------------------------------------
-    # Redes Wi-Fi guardadas
-    # ------------------------------------------------------------------
-    def refresh_wifi_profiles(self) -> None:
-        def _work() -> tuple[list[str], set[str]]:
-            profiles = list_wifi_profiles()
-            connected = set(get_connected_ssids().values())
-            return profiles, connected
-
-        def _done(result: object, err: Optional[Exception]) -> None:
-            if err is not None:
-                self._status_label.configure(text=f"Error al cargar perfiles Wi-Fi: {err}")
-                return
-            assert isinstance(result, tuple)
-            profiles, connected = result
-            self._wifi_profiles = profiles
-            self._wifi_connected_ssids = connected
-            self._wifi_loaded_once = True
-            self._timestamp_label.configure(
-                text=f"Última actualización: {datetime.now().strftime('%H:%M:%S')}"
+        row_right: list[ft.Control] = []
+        if is_connected:
+            row_right.append(
+                _badge_pill(
+                    "Conectada",
+                    ft.Colors.SECONDARY_CONTAINER,
+                    ft.Colors.ON_SECONDARY_CONTAINER,
+                    icon=ft.Icons.CHECK,
+                )
             )
 
-            if self._selected_wifi_name not in profiles:
-                self._selected_wifi_name = profiles[0] if profiles else None
-                self._selected_wifi_details = None
+        card = ft.Container(
+            bgcolor=base_bg,
+            border=ft.Border.all(border_width, border_color),
+            border_radius=ft.BorderRadius.all(16),
+            padding=ft.Padding.symmetric(horizontal=16, vertical=12),
+            ink=True,
+            animate=ft.Animation(140, ft.AnimationCurve.EASE_OUT),
+            on_click=lambda _e, n=name: self._on_select_wifi(n),
+            content=ft.Row(
+                controls=[
+                    ft.Container(
+                        width=38,
+                        height=38,
+                        border_radius=ft.BorderRadius.all(12),
+                        bgcolor=(
+                            ft.Colors.PRIMARY
+                            if is_selected
+                            else ft.Colors.SURFACE_CONTAINER_HIGH
+                        ),
+                        alignment=ft.Alignment.CENTER,
+                        content=ft.Icon(
+                            ft.Icons.WIFI,
+                            size=20,
+                            color=(
+                                ft.Colors.ON_PRIMARY
+                                if is_selected
+                                else ft.Colors.ON_SURFACE_VARIANT
+                            ),
+                        ),
+                    ),
+                    ft.Column(
+                        controls=[
+                            ft.Row(
+                                controls=[
+                                    ft.Text(
+                                        name,
+                                        size=14,
+                                        weight=ft.FontWeight.W_600,
+                                        color=title_color,
+                                        max_lines=1,
+                                        overflow=ft.TextOverflow.ELLIPSIS,
+                                        expand=True,
+                                    ),
+                                    *row_right,
+                                ],
+                                spacing=8,
+                                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                            ),
+                            ft.Text(
+                                subtitle,
+                                size=12,
+                                color=sub_color,
+                                max_lines=1,
+                                overflow=ft.TextOverflow.ELLIPSIS,
+                            ),
+                        ],
+                        spacing=3,
+                        expand=True,
+                    ),
+                ],
+                spacing=12,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
+        )
 
-            self._render_wifi_list()
-            if self._selected_wifi_name:
-                self._load_wifi_profile_details(self._selected_wifi_name)
-            else:
-                self._render_wifi_details(None)
+        if not is_selected:
+            def _on_hover(e: ft.ControlEvent, container: ft.Container = card) -> None:
+                container.bgcolor = (
+                    ft.Colors.SURFACE_CONTAINER_HIGH
+                    if e.data == "true" or e.data is True
+                    else ft.Colors.SURFACE_CONTAINER_LOW
+                )
+                container.update()
 
-        self._run_async(_work, _done, "Cargando redes Wi-Fi guardadas...")
+            card.on_hover = _on_hover
+
+        return card
 
     def _render_wifi_list(self) -> None:
-        for child in self._wifi_list_scroll.winfo_children():
-            child.destroy()
-
-        query = self._wifi_search_var.get().strip().lower()
-        filtered = [p for p in self._wifi_profiles if query in p.lower()] if query else list(self._wifi_profiles)
-        self._wifi_count_label.configure(text=str(len(filtered)))
+        q = self._wifi_search_query.lower()
+        filtered = (
+            [p for p in self._wifi_profiles if q in p.lower()]
+            if q
+            else list(self._wifi_profiles)
+        )
+        filtered.sort(key=lambda p: (0 if p in self._wifi_connected_ssids else 1, p.lower()))
+        self._wifi_count_badge.content.controls[0].value = str(len(filtered))
 
         if not filtered:
-            msg = (
-                "No hay redes que coincidan con la búsqueda."
-                if query
-                else "No hay perfiles Wi-Fi guardados en este equipo."
-            )
-            ctk.CTkLabel(
-                self._wifi_list_scroll,
-                text=msg,
-                font=ctk.CTkFont(size=12),
-                text_color=COLOR_MUTED,
-                justify="center",
-            ).grid(row=0, column=0, pady=24, padx=10)
-            return
-
-        # Ordenar conectadas primero
-        filtered.sort(key=lambda p: (0 if p in self._wifi_connected_ssids else 1, p.lower()))
-
-        for idx, name in enumerate(filtered):
-            is_sel = name == self._selected_wifi_name
-            is_conn = name in self._wifi_connected_ssids
-
-            card = ctk.CTkFrame(
-                self._wifi_list_scroll,
-                fg_color=COLOR_CARD_HOVER if is_sel else COLOR_CARD_ALT,
-                border_color=COLOR_ACCENT if is_sel else COLOR_BORDER,
-                border_width=2 if is_sel else 1,
-                corner_radius=10,
-                cursor="hand2",
-            )
-            card.grid(row=idx, column=0, sticky="ew", pady=(0, 6))
-            card.grid_columnconfigure(1, weight=1)
-
-            icon = ctk.CTkLabel(card, text="📶", font=ctk.CTkFont(size=16), width=28)
-            icon.grid(row=0, column=0, padx=(10, 6), pady=10)
-
-            lbl = ctk.CTkLabel(
-                card,
-                text=name,
-                font=ctk.CTkFont(size=13, weight="bold"),
-                text_color=COLOR_TEXT,
-                anchor="w",
-            )
-            lbl.grid(row=0, column=1, sticky="ew", padx=(0, 6), pady=10)
-
-            widgets = [card, icon, lbl]
-            if is_conn:
-                badge = ctk.CTkLabel(
-                    card,
-                    text="Conectada",
-                    fg_color=COLOR_GREEN_BG,
-                    text_color=COLOR_GREEN_TEXT,
-                    corner_radius=8,
-                    padx=7,
-                    pady=2,
-                    font=ctk.CTkFont(size=10, weight="bold"),
+            self._wifi_list_col.controls = [
+                _empty_state(
+                    ft.Icons.WIFI_OFF,
+                    "Sin coincidencias" if q else "Sin redes guardadas",
+                    (
+                        "No hay perfiles Wi-Fi que coincidan con la búsqueda."
+                        if q
+                        else "Windows no tiene perfiles Wi-Fi almacenados en este equipo."
+                    ),
                 )
-                badge.grid(row=0, column=2, padx=(0, 10), pady=10)
-                widgets.append(badge)
+            ]
+            return
 
-            for w in widgets:
-                w.bind("<Button-1>", lambda _e, n=name: self._on_select_wifi_profile(n))
+        self._wifi_list_col.controls = [self._build_wifi_card(name) for name in filtered]
 
-    def _on_select_wifi_profile(self, name: str) -> None:
-        self._selected_wifi_name = name
-        self._wifi_password_visible = False
-        self._render_wifi_list()
-        self._load_wifi_profile_details(name)
-
-    def _load_wifi_profile_details(self, name: str) -> None:
-        connected_copy = set(self._wifi_connected_ssids)
-
-        def _done(result: object, err: Optional[Exception]) -> None:
-            if name != self._selected_wifi_name:
-                return
-            if err is not None:
-                self._status_label.configure(text=f"Error al leer perfil Wi-Fi: {err}")
-                return
-            assert isinstance(result, WifiProfileDetails)
-            self._selected_wifi_details = result
-            self._wifi_password_visible = False
-            self._render_wifi_details(result)
-
-        self._run_async(
-            lambda: get_wifi_profile_details(name, connected_ssids=connected_copy),
-            _done,
-            f'Leyendo perfil Wi-Fi "{name}"...',
-        )
-
-    def _render_wifi_details(self, details: Optional[WifiProfileDetails]) -> None:
+    def _render_wifi_detail(self, details: Optional[WifiProfileDetails]) -> None:
         if details is None:
-            self._wifi_det_title.configure(text="Seleccione una red Wi-Fi")
-            self._wifi_det_connected_badge.grid_forget()
-            for lbl in self._wifi_det_values.values():
-                lbl.configure(text="—")
-            self._wifi_pwd_label.configure(text="—", text_color=COLOR_MUTED)
-            self._wifi_toggle_pwd_btn.configure(text="👁 Mostrar", state="disabled")
-            self._wifi_copy_pwd_btn.configure(text="📋 Copiar", state="disabled")
-            self._wifi_connect_btn.configure(state="disabled")
-            self._wifi_delete_btn.configure(state="disabled")
+            self._wifi_detail_host.controls = [
+                ft.Card(
+                    variant=ft.CardVariant.OUTLINED,
+                    bgcolor=ft.Colors.SURFACE_CONTAINER_LOWEST,
+                    shape=ft.RoundedRectangleBorder(
+                        radius=16,
+                        side=ft.BorderSide(1, ft.Colors.OUTLINE_VARIANT),
+                    ),
+                    margin=0,
+                    content=_empty_state(
+                        ft.Icons.WIFI_OUTLINED,
+                        "Selecciona una red Wi-Fi",
+                        "Elige un perfil guardado de la lista para ver su seguridad, contraseña y acciones.",
+                    ),
+                )
+            ]
             return
 
-        self._wifi_det_title.configure(text=f"📶  {details.ssid}")
+        header_badges: list[ft.Control] = []
         if details.connected:
-            self._wifi_det_connected_badge.grid(row=0, column=1, sticky="e")
-        else:
-            self._wifi_det_connected_badge.grid_forget()
+            header_badges.append(
+                _badge_pill(
+                    "Conectada",
+                    ft.Colors.PRIMARY_CONTAINER,
+                    ft.Colors.ON_PRIMARY_CONTAINER,
+                    icon=ft.Icons.CHECK_CIRCLE_OUTLINE,
+                )
+            )
 
-        self._wifi_det_values["name"].configure(text=details.name)
-        self._wifi_det_values["ssid"].configure(text=details.ssid)
-        self._wifi_det_values["auth"].configure(text=details.authentication or "—")
-        self._wifi_det_values["cipher"].configure(text=details.cipher or "—")
-        self._wifi_det_values["conn_mode"].configure(text=details.connection_mode or "—")
-
-        self._update_wifi_password_display()
-        self._wifi_connect_btn.configure(state="normal")
-        self._wifi_delete_btn.configure(state="normal")
-
-    def _update_wifi_password_display(self) -> None:
-        details = self._selected_wifi_details
-        if details is None or details.password is None:
-            if details and not self._is_admin and "abierta" not in details.authentication.lower() and "open" not in details.authentication.lower():
-                text = "No disponible (requiere administrador)"
-            else:
-                text = "Sin contraseña / Red abierta"
-            self._wifi_pwd_label.configure(text=text, text_color=COLOR_MUTED)
-            self._wifi_toggle_pwd_btn.configure(text="👁 Mostrar", state="disabled")
-            self._wifi_copy_pwd_btn.configure(text="📋 Copiar", state="disabled")
-            return
-
-        if self._wifi_password_visible:
-            self._wifi_pwd_label.configure(text=details.password, text_color=COLOR_TEXT)
-            self._wifi_toggle_pwd_btn.configure(text="Ocultar", state="normal")
-        else:
-            self._wifi_pwd_label.configure(text="••••••••••••", text_color=COLOR_TEXT)
-            self._wifi_toggle_pwd_btn.configure(text="👁 Mostrar", state="normal")
-        self._wifi_copy_pwd_btn.configure(state="normal")
-
-    def _on_toggle_wifi_password(self) -> None:
-        if self._selected_wifi_details is None or self._selected_wifi_details.password is None:
-            return
-        self._wifi_password_visible = not self._wifi_password_visible
-        self._update_wifi_password_display()
-
-    def _on_copy_wifi_password(self) -> None:
-        if self._selected_wifi_details is None or self._selected_wifi_details.password is None:
-            return
-        try:
-            self.clipboard_clear()
-            self.clipboard_append(self._selected_wifi_details.password)
-            self.update()
-        except Exception as exc:
-            messagebox.showerror("Portapapeles", f"No se pudo copiar la contraseña: {exc}", parent=self)
-            return
-
-        self._wifi_copy_pwd_btn.configure(text="✓ Copiada")
-        if self._wifi_copy_reset_job is not None:
-            try:
-                self.after_cancel(self._wifi_copy_reset_job)
-            except Exception:
-                pass
-        self._wifi_copy_reset_job = self.after(
-            1800, lambda: self._wifi_copy_pwd_btn.configure(text="📋 Copiar")
+        has_pwd = details.password is not None
+        is_open = (
+            "abierta" in (details.authentication or "").lower()
+            or "open" in (details.authentication or "").lower()
         )
 
-    def _on_connect_wifi(self) -> None:
-        if not self._selected_wifi_name:
-            return
-        name = self._selected_wifi_name
-
-        def _done(result: object, err: Optional[Exception]) -> None:
-            if err is not None:
-                messagebox.showerror("Error", str(err), parent=self)
-                return
-            assert isinstance(result, tuple)
-            ok, msg = result
-            if ok:
-                messagebox.showinfo("Conexión Wi-Fi", msg, parent=self)
-                self.after(1500, self.refresh_wifi_profiles)
+        if has_pwd:
+            pwd_field = ft.TextField(
+                label="Contraseña",
+                value=details.password,
+                password=True,
+                can_reveal_password=True,
+                read_only=True,
+                border=ft.OutlineInputBorder(border_radius=12),
+                text_style=ft.TextStyle(font_family=MONO_FONT),
+                expand=True,
+            )
+            copy_pwd_btn = ft.IconButton(
+                icon=ft.Icons.CONTENT_COPY,
+                tooltip="Copiar contraseña",
+                on_click=lambda _e, pwd=details.password: self.page.run_task(
+                    self._copy_to_clipboard,
+                    pwd,
+                    "Contraseña copiada al portapapeles",
+                ),
+            )
+            pwd_section: ft.Control = ft.Row(
+                controls=[pwd_field, copy_pwd_btn],
+                spacing=8,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            )
+            pwd_note: Optional[ft.Control] = None
+        else:
+            if not self._is_admin and not is_open:
+                note_msg = (
+                    "Contraseña no disponible: se requieren permisos de administrador "
+                    "para leer las claves Wi-Fi guardadas."
+                )
             else:
-                messagebox.showerror("Error al conectar", msg, parent=self)
+                note_msg = "Esta red no tiene contraseña almacenada (red abierta o autenticación empresarial)."
+            pwd_field = ft.TextField(
+                label="Contraseña",
+                value="No disponible" if (not self._is_admin and not is_open) else "Sin contraseña",
+                read_only=True,
+                disabled=True,
+                border=ft.OutlineInputBorder(border_radius=12),
+                expand=True,
+            )
+            copy_pwd_btn = ft.IconButton(
+                icon=ft.Icons.CONTENT_COPY,
+                tooltip="Copiar contraseña",
+                disabled=True,
+            )
+            pwd_section = ft.Row(
+                controls=[pwd_field, copy_pwd_btn],
+                spacing=8,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            )
+            pwd_note = ft.Container(
+                bgcolor=ft.Colors.SURFACE_CONTAINER_HIGH,
+                border_radius=ft.BorderRadius.all(12),
+                padding=ft.Padding.symmetric(horizontal=14, vertical=10),
+                content=ft.Row(
+                    controls=[
+                        ft.Icon(
+                            ft.Icons.INFO_OUTLINE,
+                            size=18,
+                            color=ft.Colors.ON_SURFACE_VARIANT,
+                        ),
+                        ft.Text(
+                            note_msg,
+                            size=12,
+                            color=ft.Colors.ON_SURFACE_VARIANT,
+                            expand=True,
+                        ),
+                    ],
+                    spacing=10,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
+            )
 
-        self._run_async(lambda: connect_wifi_profile(name), _done, f'Conectando a "{name}"...')
+        busy = self._busy_ops > 0
+        connect_btn = ft.FilledTonalButton(
+            "Conectar",
+            icon=ft.Icons.WIFI,
+            disabled=busy,
+            on_click=lambda _e, n=details.name: self.page.run_task(
+                self._connect_wifi_task, n
+            ),
+        )
+        delete_btn = ft.OutlinedButton(
+            "Eliminar",
+            icon=ft.Icons.DELETE_OUTLINE,
+            disabled=busy,
+            style=ft.ButtonStyle(
+                color=ft.Colors.ERROR,
+                side=ft.BorderSide(1, ft.Colors.ERROR),
+            ),
+            on_click=lambda _e, n=details.name: self._on_delete_wifi_clicked(n),
+        )
 
-    def _on_delete_wifi(self) -> None:
-        if not self._selected_wifi_name:
+        card_controls: list[ft.Control] = [
+            ft.Row(
+                controls=[
+                    ft.Container(
+                        width=44,
+                        height=44,
+                        border_radius=ft.BorderRadius.all(12),
+                        bgcolor=ft.Colors.PRIMARY_CONTAINER,
+                        alignment=ft.Alignment.CENTER,
+                        content=ft.Icon(
+                            ft.Icons.WIFI,
+                            size=22,
+                            color=ft.Colors.ON_PRIMARY_CONTAINER,
+                        ),
+                    ),
+                    ft.Column(
+                        controls=[
+                            ft.Text(details.ssid, size=18, weight=ft.FontWeight.W_600),
+                            ft.Text(
+                                f"Perfil: {details.name}",
+                                size=13,
+                                color=ft.Colors.ON_SURFACE_VARIANT,
+                            ),
+                        ],
+                        spacing=2,
+                        expand=True,
+                    ),
+                    *header_badges,
+                ],
+                spacing=14,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
+            ft.Divider(height=1, color=ft.Colors.OUTLINE_VARIANT),
+            ft.Row(
+                controls=[
+                    ft.Column(
+                        controls=[
+                            self._build_detail_tile(ft.Icons.WIFI, "SSID", details.ssid),
+                            self._build_detail_tile(
+                                ft.Icons.LOCK,
+                                "Autenticación",
+                                details.authentication or "—",
+                            ),
+                        ],
+                        spacing=2,
+                        expand=True,
+                    ),
+                    ft.Column(
+                        controls=[
+                            self._build_detail_tile(
+                                ft.Icons.SECURITY,
+                                "Cifrado",
+                                details.cipher or "—",
+                            ),
+                            self._build_detail_tile(
+                                ft.Icons.SYNC,
+                                "Modo de conexión",
+                                details.connection_mode or "—",
+                            ),
+                        ],
+                        spacing=2,
+                        expand=True,
+                    ),
+                ],
+                spacing=12,
+                vertical_alignment=ft.CrossAxisAlignment.START,
+            ),
+            ft.Divider(height=1, color=ft.Colors.OUTLINE_VARIANT),
+            pwd_section,
+        ]
+        if pwd_note is not None:
+            card_controls.append(pwd_note)
+        card_controls.append(
+            ft.Row(
+                controls=[connect_btn, delete_btn],
+                spacing=12,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            )
+        )
+
+        self._wifi_detail_host.controls = [
+            ft.Card(
+                variant=ft.CardVariant.OUTLINED,
+                bgcolor=ft.Colors.SURFACE_CONTAINER_LOWEST,
+                shape=ft.RoundedRectangleBorder(
+                    radius=16,
+                    side=ft.BorderSide(1, ft.Colors.OUTLINE_VARIANT),
+                ),
+                margin=0,
+                content=ft.Container(
+                    padding=ft.Padding.all(22),
+                    content=ft.Column(card_controls, spacing=14),
+                ),
+            )
+        ]
+
+    def _on_select_wifi(self, name: str) -> None:
+        self._selected_wifi_name = name
+        self._render_wifi_list()
+        cached = self._wifi_details_cache.get(name)
+        if cached is not None:
+            cached.connected = (
+                cached.ssid in self._wifi_connected_ssids
+                or cached.name in self._wifi_connected_ssids
+            )
+            self._selected_wifi_details = cached
+            self._render_wifi_detail(cached)
+        self.page.update()
+        self.page.run_task(self._load_wifi_details_task, name)
+
+    async def _load_wifi_details_task(self, name: str) -> None:
+        connected_copy = set(self._wifi_connected_ssids)
+        self._set_busy(True, f'Leyendo perfil Wi-Fi "{name}"...')
+        try:
+            details = await asyncio.to_thread(
+                get_wifi_profile_details, name, connected_copy
+            )
+        except Exception as exc:
+            self._set_busy(False, f"Error al leer perfil Wi-Fi: {exc}")
             return
-        name = self._selected_wifi_name
-        if not messagebox.askyesno(
-            "Eliminar perfil Wi-Fi",
-            f'¿Está seguro de que desea olvidar/eliminar la red Wi-Fi "{name}" de Windows?',
-            parent=self,
-        ):
-            return
+        finally:
+            self._set_busy(False)
 
-        def _done(result: object, err: Optional[Exception]) -> None:
-            if err is not None:
-                messagebox.showerror("Error", str(err), parent=self)
+        self._wifi_details_cache[name] = details
+        if name == self._selected_wifi_name:
+            self._selected_wifi_details = details
+            self._render_wifi_detail(details)
+        self._render_wifi_list()
+        self.page.update()
+
+    async def _prefetch_wifi_security_subtitles(self, names: list[str]) -> None:
+        """Carga en segundo plano el tipo de seguridad de los perfiles para el subtítulo."""
+        connected_copy = set(self._wifi_connected_ssids)
+        for name in names:
+            if self._closed or self._current_page_key != "wifi":
                 return
-            assert isinstance(result, tuple)
-            ok, msg = result
-            if ok:
-                messagebox.showinfo("Perfil eliminado", msg, parent=self)
+            if name in self._wifi_details_cache:
+                continue
+            try:
+                details = await asyncio.to_thread(
+                    get_wifi_profile_details, name, connected_copy
+                )
+            except Exception:
+                continue
+            self._wifi_details_cache[name] = details
+            if not self._closed and self._current_page_key == "wifi":
+                self._render_wifi_list()
+                self.page.update()
+
+    async def _connect_wifi_task(self, name: str) -> None:
+        self._set_busy(True, f'Conectando a "{name}"...')
+        try:
+            ok, msg = await asyncio.to_thread(connect_wifi_profile, name)
+        except Exception as exc:
+            ok, msg = False, str(exc)
+        finally:
+            self._set_busy(False)
+
+        if ok:
+            self._show_snack(msg)
+            await asyncio.sleep(1.5)
+            if not self._closed:
+                await self.refresh_wifi_profiles()
+        else:
+            self._show_error_dialog("Error al conectar a la red Wi-Fi", msg)
+
+    def _on_delete_wifi_clicked(self, name: str) -> None:
+        self._open_confirm_dialog(
+            title="Eliminar perfil Wi-Fi",
+            content=ft.Text(
+                f'¿Seguro que deseas olvidar y eliminar la red Wi-Fi "{name}" de Windows?'
+            ),
+            confirm_label="Eliminar",
+            destructive=True,
+            on_confirm=lambda: self.page.run_task(self._delete_wifi_task, name),
+        )
+
+    async def _delete_wifi_task(self, name: str) -> None:
+        self._set_busy(True, f'Eliminando perfil Wi-Fi "{name}"...')
+        try:
+            ok, msg = await asyncio.to_thread(delete_wifi_profile, name)
+        except Exception as exc:
+            ok, msg = False, str(exc)
+        finally:
+            self._set_busy(False)
+
+        if ok:
+            self._wifi_details_cache.pop(name, None)
+            if self._selected_wifi_name == name:
                 self._selected_wifi_name = None
                 self._selected_wifi_details = None
-                self.refresh_wifi_profiles()
+            self._show_snack(msg)
+            await self.refresh_wifi_profiles()
+        else:
+            self._show_error_dialog("Error al eliminar perfil Wi-Fi", msg)
+
+    # ------------------------------------------------------------------
+    # Vista 3: Perfiles IP guardados
+    # ------------------------------------------------------------------
+    def _build_profiles_view(self) -> ft.Control:
+        self._profiles_target_text = ft.Text(
+            "Sin interfaz seleccionada",
+            size=13,
+            color=ft.Colors.ON_SURFACE_VARIANT,
+        )
+        self._profiles_list_col = ft.Column(
+            spacing=12,
+            scroll=ft.ScrollMode.AUTO,
+            expand=True,
+        )
+
+        return ft.Column(
+            controls=[
+                ft.Row(
+                    controls=[
+                        ft.Column(
+                            controls=[
+                                ft.Text(
+                                    "Perfiles IP guardados",
+                                    size=20,
+                                    weight=ft.FontWeight.W_600,
+                                ),
+                                self._profiles_target_text,
+                            ],
+                            spacing=2,
+                            expand=True,
+                        ),
+                    ],
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
+                ft.Container(height=4),
+                self._profiles_list_col,
+            ],
+            spacing=10,
+            expand=True,
+        )
+
+    def _render_profiles_page(self) -> None:
+        self._ip_profiles = load_ip_profiles()
+        selected_iface = self._get_selected_interface()
+        if selected_iface is not None:
+            self._profiles_target_text.value = (
+                f'Interfaz de destino actual: "{selected_iface.alias}" '
+                f'({selected_iface.ipv4 or "Sin IP"})'
+            )
+        else:
+            self._profiles_target_text.value = (
+                "Selecciona una interfaz en la pestaña Interfaces para aplicar perfiles directamente."
+            )
+
+        if not self._ip_profiles:
+            self._profiles_list_col.controls = [
+                _empty_state(
+                    ft.Icons.BOOKMARK_BORDER,
+                    "No hay perfiles IP guardados",
+                    'Pulsa "Guardar perfil actual" para guardar la configuración del formulario IPv4 y reutilizarla con un clic.',
+                )
+            ]
+            return
+
+        sorted_profiles = sorted(self._ip_profiles.values(), key=lambda p: p.name.lower())
+        cards: list[ft.Control] = []
+        busy = self._busy_ops > 0
+        can_apply = selected_iface is not None and self._is_admin and not busy
+
+        for prof in sorted_profiles:
+            is_dhcp = prof.mode == "dhcp"
+            mode_chip = _badge_pill(
+                "DHCP" if is_dhcp else "Estática",
+                ft.Colors.SECONDARY_CONTAINER if is_dhcp else ft.Colors.TERTIARY_CONTAINER,
+                ft.Colors.ON_SECONDARY_CONTAINER if is_dhcp else ft.Colors.ON_TERTIARY_CONTAINER,
+            )
+
+            if is_dhcp:
+                details_lines = ["IP y servidores DNS automáticos (DHCP)"]
             else:
-                messagebox.showerror("Error al eliminar perfil", msg, parent=self)
+                details_lines = [f"IP: {prof.ip or '—'}   Máscara: {prof.mask or '—'}"]
+                if prof.gateway:
+                    details_lines.append(f"Puerta de enlace: {prof.gateway}")
+                dns_parts = [d for d in (prof.dns1, prof.dns2) if d]
+                if dns_parts:
+                    details_lines.append(f"DNS: {', '.join(dns_parts)}")
 
-        self._run_async(lambda: delete_wifi_profile(name), _done, f'Eliminando perfil "{name}"...')
+            card = ft.Card(
+                variant=ft.CardVariant.OUTLINED,
+                bgcolor=ft.Colors.SURFACE_CONTAINER_LOWEST,
+                shape=ft.RoundedRectangleBorder(
+                    radius=16,
+                    side=ft.BorderSide(1, ft.Colors.OUTLINE_VARIANT),
+                ),
+                margin=0,
+                content=ft.Container(
+                    padding=ft.Padding.all(20),
+                    content=ft.Row(
+                        controls=[
+                            ft.Container(
+                                width=44,
+                                height=44,
+                                border_radius=ft.BorderRadius.all(12),
+                                bgcolor=ft.Colors.PRIMARY_CONTAINER,
+                                alignment=ft.Alignment.CENTER,
+                                content=ft.Icon(
+                                    ft.Icons.BOOKMARK,
+                                    size=22,
+                                    color=ft.Colors.ON_PRIMARY_CONTAINER,
+                                ),
+                            ),
+                            ft.Column(
+                                controls=[
+                                    ft.Row(
+                                        controls=[
+                                            ft.Text(
+                                                prof.name,
+                                                size=16,
+                                                weight=ft.FontWeight.W_600,
+                                            ),
+                                            mode_chip,
+                                        ],
+                                        spacing=10,
+                                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                                    ),
+                                    *[
+                                        ft.Text(
+                                            line,
+                                            size=13,
+                                            font_family=None if is_dhcp else MONO_FONT,
+                                            color=ft.Colors.ON_SURFACE_VARIANT,
+                                        )
+                                        for line in details_lines
+                                    ],
+                                ],
+                                spacing=4,
+                                expand=True,
+                            ),
+                            ft.Row(
+                                controls=[
+                                    ft.FilledButton(
+                                        "Aplicar",
+                                        icon=ft.Icons.PLAY_ARROW,
+                                        disabled=not can_apply,
+                                        tooltip=(
+                                            f'Aplicar en "{selected_iface.alias}"'
+                                            if selected_iface
+                                            else "Selecciona una interfaz primero"
+                                        ),
+                                        on_click=lambda _e, p=prof: self._on_apply_saved_profile(p),
+                                    ),
+                                    ft.OutlinedButton(
+                                        "Cargar en formulario",
+                                        icon=ft.Icons.EDIT,
+                                        on_click=lambda _e, p=prof: self._on_load_profile_into_form(p),
+                                    ),
+                                    ft.IconButton(
+                                        icon=ft.Icons.DELETE_OUTLINE,
+                                        icon_color=ft.Colors.ERROR,
+                                        tooltip="Eliminar perfil",
+                                        on_click=lambda _e, name=prof.name: self._on_delete_saved_profile(name),
+                                    ),
+                                ],
+                                spacing=8,
+                                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                            ),
+                        ],
+                        spacing=16,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    ),
+                ),
+            )
+            cards.append(card)
+
+        # Espacio inferior para que el FAB extendido no tape la última tarjeta
+        cards.append(ft.Container(height=72))
+        self._profiles_list_col.controls = cards
+
+    def _on_load_profile_into_form(self, prof: NetworkProfile) -> None:
+        self._suppress_form_dirty = True
+        try:
+            self._mode_seg.selected = ["dhcp" if prof.mode == "dhcp" else "static"]
+            self._ip_field.value = prof.ip
+            self._mask_field.value = prof.mask
+            self._gw_field.value = prof.gateway
+            self._dns1_field.value = prof.dns1
+            self._dns2_field.value = prof.dns2
+            self._loaded_profile_name = prof.name
+            self._loaded_profile_badge.content = _badge_pill(
+                f"Perfil: {prof.name}",
+                ft.Colors.PRIMARY_CONTAINER,
+                ft.Colors.ON_PRIMARY_CONTAINER,
+                icon=ft.Icons.BOOKMARK,
+            )
+            self._loaded_profile_badge.visible = True
+            self._validation_touched = True
+        finally:
+            self._suppress_form_dirty = False
+
+        self._form_dirty = True
+        self._update_form_state()
+        self._switch_to_page("interfaces")
+        self._show_snack(f'Perfil "{prof.name}" cargado en el formulario IPv4.')
+
+    def _on_apply_saved_profile(self, prof: NetworkProfile) -> None:
+        iface = self._get_selected_interface()
+        if iface is None or not self._is_admin:
+            return
+        alias = iface.alias
+        iface_index = iface.interface_index
+
+        if prof.mode == "dhcp":
+            self._open_confirm_dialog(
+                title=f'Aplicar perfil "{prof.name}"',
+                content=ft.Text(
+                    f'¿Configurar la interfaz "{alias}" en modo DHCP (IP y DNS automáticos)?'
+                ),
+                confirm_label="Aplicar perfil",
+                on_confirm=lambda: self.page.run_task(
+                    self._apply_dhcp_task, alias, iface_index
+                ),
+            )
+            return
+
+        ok, msg, cfg = validate_static_config(
+            prof.ip, prof.mask, prof.gateway, prof.dns1, prof.dns2
+        )
+        if not ok or cfg is None:
+            self._show_error_dialog(f'Perfil "{prof.name}" no válido', msg)
+            return
+
+        summary = ft.Column(
+            controls=[
+                ft.Text(f'¿Aplicar el perfil "{prof.name}" en la interfaz "{alias}"?'),
+                ft.Container(
+                    bgcolor=ft.Colors.SURFACE_CONTAINER_HIGH,
+                    border_radius=ft.BorderRadius.all(12),
+                    padding=ft.Padding.all(14),
+                    content=ft.Column(
+                        controls=[
+                            self._summary_row("Dirección IP", cfg.ip, mono=True),
+                            self._summary_row("Máscara", f"{cfg.mask} (/{cfg.prefix})", mono=True),
+                            self._summary_row("Puerta de enlace", cfg.gateway or "(ninguna)", mono=bool(cfg.gateway)),
+                            self._summary_row("DNS primario", cfg.dns1 or "(ninguno)", mono=bool(cfg.dns1)),
+                            self._summary_row("DNS secundario", cfg.dns2 or "(ninguno)", mono=bool(cfg.dns2)),
+                        ],
+                        spacing=6,
+                        tight=True,
+                    ),
+                ),
+            ],
+            tight=True,
+            spacing=12,
+        )
+        self._open_confirm_dialog(
+            title=f'Aplicar perfil "{prof.name}"',
+            content=summary,
+            confirm_label="Aplicar perfil",
+            on_confirm=lambda: self.page.run_task(
+                self._apply_static_task,
+                alias,
+                iface_index,
+                cfg.ip,
+                cfg.mask,
+                cfg.gateway,
+                cfg.dns1,
+                cfg.dns2,
+            ),
+        )
+
+    def _on_delete_saved_profile(self, name: str) -> None:
+        def _do_delete() -> None:
+            delete_ip_profile(name)
+            if self._loaded_profile_name == name:
+                self._loaded_profile_name = None
+                self._loaded_profile_badge.visible = False
+            self._render_profiles_page()
+            self.page.update()
+            self._show_snack(f'Perfil "{name}" eliminado.')
+
+        self._open_confirm_dialog(
+            title="Eliminar perfil IP",
+            content=ft.Text(f'¿Seguro que deseas eliminar el perfil guardado "{name}"?'),
+            confirm_label="Eliminar",
+            destructive=True,
+            on_confirm=_do_delete,
+        )
+
+    def _on_open_save_profile_dialog(self, _e: ft.ControlEvent) -> None:
+        mode = self._current_mode()
+        ip_val = (self._ip_field.value or "").strip()
+        mask_val = (self._mask_field.value or "").strip()
+        gw_val = (self._gw_field.value or "").strip()
+        dns1_val = (self._dns1_field.value or "").strip()
+        dns2_val = (self._dns2_field.value or "").strip()
+
+        if mode == "static":
+            ok, msg, _ = validate_static_config(ip_val, mask_val, gw_val, dns1_val, dns2_val)
+            if not ok:
+                self._show_error_dialog(
+                    "Formulario IPv4 incompleto o no válido",
+                    f"Corrige los campos del formulario en la pestaña Interfaces antes de guardar:\n\n{msg}",
+                )
+                return
+
+        name_field = ft.TextField(
+            label="Nombre del perfil",
+            hint_text="Ej. Oficina fija, Laboratorio, Casa DHCP...",
+            autofocus=True,
+            border=ft.OutlineInputBorder(border_radius=12),
+        )
+
+        preview_lines = (
+            [self._summary_row("Modo", "DHCP (Automático)")]
+            if mode == "dhcp"
+            else [
+                self._summary_row("Modo", "Manual (Estática)"),
+                self._summary_row("Dirección IP", ip_val, mono=True),
+                self._summary_row("Máscara", mask_val, mono=True),
+                self._summary_row("Puerta de enlace", gw_val or "(ninguna)", mono=bool(gw_val)),
+                self._summary_row("DNS primario", dns1_val or "(ninguno)", mono=bool(dns1_val)),
+                self._summary_row("DNS secundario", dns2_val or "(ninguno)", mono=bool(dns2_val)),
+            ]
+        )
+
+        def _on_save(_ev: ft.ControlEvent) -> None:
+            prof_name = (name_field.value or "").strip()
+            if not prof_name:
+                name_field.error = "Introduce un nombre para el perfil."
+                name_field.update()
+                return
+
+            prof = NetworkProfile(
+                name=prof_name,
+                mode=mode,
+                ip=ip_val if mode == "static" else "",
+                mask=mask_val if mode == "static" else "",
+                gateway=gw_val if mode == "static" else "",
+                dns1=dns1_val if mode == "static" else "",
+                dns2=dns2_val if mode == "static" else "",
+            )
+            try:
+                save_ip_profile(prof)
+            except Exception as exc:
+                self.page.pop_dialog()
+                self._show_error_dialog("Error al guardar perfil", str(exc))
+                return
+
+            self.page.pop_dialog()
+            self._render_profiles_page()
+            self.page.update()
+            self._show_snack(f'Perfil "{prof_name}" guardado correctamente.')
+
+        dlg = ft.AlertDialog(
+            modal=True,
+            title=ft.Text("Guardar perfil actual"),
+            content=ft.Container(
+                width=420,
+                content=ft.Column(
+                    controls=[
+                        name_field,
+                        ft.Container(
+                            bgcolor=ft.Colors.SURFACE_CONTAINER_HIGH,
+                            border_radius=ft.BorderRadius.all(12),
+                            padding=ft.Padding.all(12),
+                            content=ft.Column(preview_lines, spacing=4, tight=True),
+                        ),
+                    ],
+                    spacing=14,
+                    tight=True,
+                ),
+            ),
+            actions=[
+                ft.TextButton("Cancelar", on_click=lambda _ev: self.page.pop_dialog()),
+                ft.FilledButton("Guardar", icon=ft.Icons.SAVE, on_click=_on_save),
+            ],
+            actions_alignment=ft.MainAxisAlignment.END,
+        )
+        self.page.show_dialog(dlg)
 
     # ------------------------------------------------------------------
-    # Cierre limpio
+    # Vista 4: Tabla de rutas IPv4
     # ------------------------------------------------------------------
-    def _on_close(self) -> None:
-        self._cancel_auto_refresh()
-        self.destroy()
+    def _build_routes_view(self) -> ft.Control:
+        self._routes_count_badge = _badge_pill(
+            "0", ft.Colors.SECONDARY_CONTAINER, ft.Colors.ON_SECONDARY_CONTAINER
+        )
+        self._routes_iface_dropdown = ft.Dropdown(
+            label="Interfaz",
+            value="all",
+            width=260,
+            dense=True,
+            border=ft.OutlineInputBorder(border_radius=12),
+            options=[ft.DropdownOption(key="all", text="Todas las interfaces")],
+            on_select=self._on_routes_iface_filter_change,
+        )
+        self._routes_clear_search_btn = ft.IconButton(
+            icon=ft.Icons.CLOSE,
+            icon_size=18,
+            visible=False,
+            tooltip="Limpiar búsqueda",
+            on_click=self._on_clear_routes_search,
+        )
+        self._routes_search_field = ft.TextField(
+            hint_text="Buscar destino, puerta de enlace, interfaz o protocolo...",
+            prefix_icon=ft.Icons.SEARCH,
+            suffix=self._routes_clear_search_btn,
+            border=ft.OutlineInputBorder(border_radius=28),
+            dense=True,
+            expand=True,
+            on_change=self._on_routes_search_change,
+        )
+        self._routes_hide_switch = ft.Switch(
+            value=True,
+            scale=0.85,
+            on_change=self._on_routes_hide_mcast_toggle,
+        )
+
+        self._routes_table_host = ft.Container(expand=True)
+
+        return ft.Column(
+            controls=[
+                ft.Row(
+                    controls=[
+                        ft.Column(
+                            controls=[
+                                ft.Row(
+                                    controls=[
+                                        ft.Text(
+                                            "Tabla de rutas IPv4",
+                                            size=20,
+                                            weight=ft.FontWeight.W_600,
+                                        ),
+                                        self._routes_count_badge,
+                                    ],
+                                    spacing=10,
+                                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                                ),
+                                ft.Text(
+                                    "Consulta, filtra y gestiona las rutas activas y persistentes del sistema.",
+                                    size=13,
+                                    color=ft.Colors.ON_SURFACE_VARIANT,
+                                ),
+                            ],
+                            spacing=2,
+                            expand=True,
+                        ),
+                    ],
+                ),
+                ft.Card(
+                    variant=ft.CardVariant.OUTLINED,
+                    bgcolor=ft.Colors.SURFACE_CONTAINER_LOWEST,
+                    shape=ft.RoundedRectangleBorder(
+                        radius=16,
+                        side=ft.BorderSide(1, ft.Colors.OUTLINE_VARIANT),
+                    ),
+                    margin=0,
+                    content=ft.Container(
+                        padding=ft.Padding.symmetric(horizontal=16, vertical=12),
+                        content=ft.Row(
+                            controls=[
+                                self._routes_iface_dropdown,
+                                self._routes_search_field,
+                                ft.Row(
+                                    controls=[
+                                        ft.Text(
+                                            "Ocultar multicast/broadcast",
+                                            size=13,
+                                            color=ft.Colors.ON_SURFACE_VARIANT,
+                                        ),
+                                        self._routes_hide_switch,
+                                    ],
+                                    spacing=4,
+                                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                                ),
+                            ],
+                            spacing=14,
+                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                        ),
+                    ),
+                ),
+                self._routes_table_host,
+            ],
+            spacing=14,
+            expand=True,
+        )
+
+    def _open_routes_for_interface(self, interface_index: int) -> None:
+        self._routes_filter_iface = str(interface_index)
+        self._routes_iface_dropdown.value = self._routes_filter_iface
+        self._switch_to_page("routes")
+
+    def _on_routes_iface_filter_change(self, e: ft.ControlEvent) -> None:
+        self._routes_filter_iface = str(e.control.value or "all")
+        self._render_routes_view()
+        self.page.update()
+
+    def _on_routes_search_change(self, e: ft.ControlEvent) -> None:
+        self._routes_search_query = (e.control.value or "").strip()
+        self._routes_clear_search_btn.visible = bool(self._routes_search_query)
+        self._render_routes_view()
+        self.page.update()
+
+    def _on_clear_routes_search(self, _e: ft.ControlEvent) -> None:
+        self._routes_search_field.value = ""
+        self._routes_search_query = ""
+        self._routes_clear_search_btn.visible = False
+        self._render_routes_view()
+        self.page.update()
+
+    def _on_routes_hide_mcast_toggle(self, e: ft.ControlEvent) -> None:
+        self._routes_hide_mcast_bcast = bool(e.control.value)
+        self._render_routes_view()
+        self.page.update()
+
+    def _sync_routes_iface_dropdown(self) -> None:
+        iface_map: dict[int, str] = {}
+        for iface in self._all_interfaces:
+            iface_map[iface.interface_index] = iface.alias
+        for route in self._routes:
+            if route.interface_index not in iface_map:
+                iface_map[route.interface_index] = route.interface_alias
+
+        options = [ft.DropdownOption(key="all", text="Todas las interfaces")]
+        for idx, alias in sorted(iface_map.items(), key=lambda kv: kv[1].lower()):
+            options.append(ft.DropdownOption(key=str(idx), text=f"{alias} (#{idx})"))
+        self._routes_iface_dropdown.options = options
+
+        valid_keys = {opt.key for opt in options}
+        if self._routes_filter_iface not in valid_keys:
+            self._routes_filter_iface = "all"
+        self._routes_iface_dropdown.value = self._routes_filter_iface
+
+    def _render_routes_view(self) -> None:
+        self._sync_routes_iface_dropdown()
+
+        filtered: list[Route] = []
+        q = self._routes_search_query.lower()
+        for r in self._routes:
+            if self._routes_hide_mcast_bcast and is_multicast_or_broadcast_route(r):
+                continue
+            if self._routes_filter_iface != "all" and str(r.interface_index) != self._routes_filter_iface:
+                continue
+            if q:
+                haystack = (
+                    f"{r.destination} {r.next_hop} {r.interface_alias} "
+                    f"{r.protocol} {'persistente' if r.persistent else 'activa'}"
+                ).lower()
+                if q not in haystack:
+                    continue
+            filtered.append(r)
+
+        total = len(self._routes)
+        self._routes_count_badge.content.controls[0].value = (
+            f"{len(filtered)} / {total}" if total else "0"
+        )
+
+        if not filtered:
+            self._routes_table_host.content = ft.Card(
+                variant=ft.CardVariant.OUTLINED,
+                bgcolor=ft.Colors.SURFACE_CONTAINER_LOWEST,
+                shape=ft.RoundedRectangleBorder(
+                    radius=16,
+                    side=ft.BorderSide(1, ft.Colors.OUTLINE_VARIANT),
+                ),
+                margin=0,
+                content=_empty_state(
+                    ft.Icons.ALT_ROUTE,
+                    "Sin rutas para mostrar",
+                    (
+                        "Prueba desactivar 'Ocultar multicast/broadcast' o ajustar los filtros."
+                        if self._routes
+                        else "No se han cargado rutas IPv4 todavía."
+                    ),
+                ),
+            )
+            return
+
+        can_write = self._is_admin and (self._busy_ops == 0)
+        rows: list[ft.DataRow] = []
+        for r in filtered:
+            is_def = r.is_default
+            dest_controls: list[ft.Control] = [
+                ft.Text(
+                    r.destination,
+                    font_family=MONO_FONT,
+                    size=13,
+                    weight=ft.FontWeight.W_700 if is_def else ft.FontWeight.W_500,
+                    color=ft.Colors.PRIMARY if is_def else ft.Colors.ON_SURFACE,
+                )
+            ]
+            if is_def:
+                dest_controls.append(
+                    _badge_pill(
+                        "Por defecto",
+                        ft.Colors.PRIMARY_CONTAINER,
+                        ft.Colors.ON_PRIMARY_CONTAINER,
+                    )
+                )
+
+            nh_text = "En enlace (0.0.0.0)" if r.next_hop == "0.0.0.0" else r.next_hop
+            type_chip = _badge_pill(
+                "Persistente" if r.persistent else "Activa",
+                ft.Colors.TERTIARY_CONTAINER if r.persistent else ft.Colors.SECONDARY_CONTAINER,
+                ft.Colors.ON_TERTIARY_CONTAINER if r.persistent else ft.Colors.ON_SECONDARY_CONTAINER,
+            )
+
+            del_btn = ft.IconButton(
+                icon=ft.Icons.DELETE_OUTLINE,
+                icon_size=19,
+                icon_color=ft.Colors.ERROR if can_write else ft.Colors.OUTLINE,
+                disabled=not can_write,
+                tooltip=(
+                    "Eliminar ruta"
+                    if self._is_admin
+                    else "Requiere permisos de administrador"
+                ),
+                on_click=lambda _e, route=r: self._on_delete_route_clicked(route),
+            )
+
+            rows.append(
+                ft.DataRow(
+                    color=(
+                        ft.Colors.with_opacity(0.28, ft.Colors.PRIMARY_CONTAINER)
+                        if is_def
+                        else None
+                    ),
+                    cells=[
+                        ft.DataCell(
+                            ft.Row(
+                                dest_controls,
+                                spacing=8,
+                                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                            )
+                        ),
+                        ft.DataCell(
+                            ft.Text(
+                                nh_text,
+                                font_family=MONO_FONT if r.next_hop != "0.0.0.0" else None,
+                                size=13,
+                                color=(
+                                    ft.Colors.ON_SURFACE_VARIANT
+                                    if r.next_hop == "0.0.0.0"
+                                    else ft.Colors.ON_SURFACE
+                                ),
+                            )
+                        ),
+                        ft.DataCell(
+                            ft.Text(
+                                f"{r.interface_alias} (#{r.interface_index})",
+                                size=13,
+                                max_lines=1,
+                                overflow=ft.TextOverflow.ELLIPSIS,
+                            )
+                        ),
+                        ft.DataCell(
+                            ft.Container(
+                                tooltip=f"Métrica ruta: {r.route_metric} + interfaz: {r.interface_metric}",
+                                content=ft.Text(
+                                    str(r.metric),
+                                    font_family=MONO_FONT,
+                                    size=13,
+                                    weight=ft.FontWeight.W_600,
+                                ),
+                            )
+                        ),
+                        ft.DataCell(ft.Text(r.protocol, size=13)),
+                        ft.DataCell(type_chip),
+                        ft.DataCell(del_btn),
+                    ],
+                )
+            )
+
+        table = ft.DataTable(
+            heading_row_color=ft.Colors.SURFACE_CONTAINER_LOW,
+            column_spacing=22,
+            horizontal_margin=16,
+            data_row_min_height=46,
+            data_row_max_height=54,
+            divider_thickness=0.6,
+            columns=[
+                ft.DataColumn(label=ft.Text("Destino", weight=ft.FontWeight.W_600)),
+                ft.DataColumn(label=ft.Text("Puerta de enlace", weight=ft.FontWeight.W_600)),
+                ft.DataColumn(label=ft.Text("Interfaz", weight=ft.FontWeight.W_600)),
+                ft.DataColumn(label=ft.Text("Métrica", weight=ft.FontWeight.W_600), numeric=True),
+                ft.DataColumn(label=ft.Text("Protocolo", weight=ft.FontWeight.W_600)),
+                ft.DataColumn(label=ft.Text("Tipo", weight=ft.FontWeight.W_600)),
+                ft.DataColumn(label=ft.Text("", weight=ft.FontWeight.W_600)),
+            ],
+            rows=rows,
+        )
+
+        self._routes_table_host.content = ft.Card(
+            variant=ft.CardVariant.OUTLINED,
+            bgcolor=ft.Colors.SURFACE_CONTAINER_LOWEST,
+            clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
+            shape=ft.RoundedRectangleBorder(
+                radius=16,
+                side=ft.BorderSide(1, ft.Colors.OUTLINE_VARIANT),
+            ),
+            margin=0,
+            content=ft.Container(
+                expand=True,
+                padding=ft.Padding.only(bottom=72),
+                content=ft.Column(
+                    scroll=ft.ScrollMode.AUTO,
+                    horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+                    expand=True,
+                    controls=[table],
+                ),
+            ),
+        )
+
+    def _on_open_add_route_dialog(self, _e: ft.ControlEvent) -> None:
+        if not self._is_admin:
+            self._show_snack("Se requieren permisos de administrador para añadir rutas.")
+            return
+
+        iface_options: list[ft.DropdownOption] = []
+        seen_idx: set[int] = set()
+        for iface in self._all_interfaces:
+            seen_idx.add(iface.interface_index)
+            label = f"{iface.alias} (#{iface.interface_index})"
+            if iface.ipv4:
+                label += f" — {iface.ipv4}"
+            iface_options.append(ft.DropdownOption(key=str(iface.interface_index), text=label))
+        for r in self._routes:
+            if r.interface_index not in seen_idx and r.interface_index > 0:
+                seen_idx.add(r.interface_index)
+                iface_options.append(
+                    ft.DropdownOption(
+                        key=str(r.interface_index),
+                        text=f"{r.interface_alias} (#{r.interface_index})",
+                    )
+                )
+
+        default_iface_key: Optional[str] = None
+        if self._routes_filter_iface != "all" and any(
+            o.key == self._routes_filter_iface for o in iface_options
+        ):
+            default_iface_key = self._routes_filter_iface
+        else:
+            sel = self._get_selected_interface()
+            if sel is not None and any(o.key == str(sel.interface_index) for o in iface_options):
+                default_iface_key = str(sel.interface_index)
+            elif iface_options:
+                default_iface_key = iface_options[0].key
+
+        border = ft.OutlineInputBorder(border_radius=12)
+        dest_field = ft.TextField(
+            label="Destino (CIDR o IP + máscara)",
+            hint_text="Ej. 10.0.0.0/8 o 10.0.0.0 255.0.0.0",
+            border=border,
+            text_style=ft.TextStyle(font_family=MONO_FONT),
+            autofocus=True,
+        )
+        nh_field = ft.TextField(
+            label="Puerta de enlace (next hop)",
+            hint_text="Ej. 192.168.1.1",
+            border=border,
+            text_style=ft.TextStyle(font_family=MONO_FONT),
+        )
+        iface_dd = ft.Dropdown(
+            label="Interfaz",
+            value=default_iface_key,
+            options=iface_options,
+            border=border,
+            expand=True,
+        )
+        metric_field = ft.TextField(
+            label="Métrica (1 - 9999)",
+            value="10",
+            hint_text="10",
+            border=border,
+            text_style=ft.TextStyle(font_family=MONO_FONT),
+        )
+        persistent_cb = ft.Checkbox(
+            label="Ruta persistente (conservar tras reiniciar)",
+            value=True,
+        )
+        summary_hint = ft.Text("", size=12, color=ft.Colors.ON_SURFACE_VARIANT)
+        add_btn = ft.FilledButton("Añadir ruta", icon=ft.Icons.ADD, disabled=True)
+
+        def _validate(_ev: Optional[ft.ControlEvent] = None) -> None:
+            dest_field.error = None
+            nh_field.error = None
+            metric_field.error = None
+            iface_dd.error_text = None
+            summary_hint.value = ""
+
+            ok, msg, val = validate_route_input(
+                dest_field.value or "",
+                nh_field.value or "",
+                iface_dd.value or 0,
+                metric_field.value or "",
+                bool(persistent_cb.value),
+            )
+            add_btn.disabled = not ok
+            if ok and val is not None:
+                summary_hint.value = (
+                    f"Normalizada: {val.destination} vía {val.next_hop} · métrica {val.metric}"
+                )
+            else:
+                low = msg.lower()
+                if any((dest_field.value or "").strip() for _ in [0]):
+                    if "destino" in low or "red de destino" in low or "bits de host" in low:
+                        dest_field.error = msg
+                if (nh_field.value or "").strip() and "puerta de enlace" in low:
+                    nh_field.error = msg
+                if (metric_field.value or "").strip() and "métrica" in low:
+                    metric_field.error = msg
+                if "interfaz" in low:
+                    iface_dd.error_text = msg
+            self.page.update()
+
+        dest_field.on_change = _validate
+        nh_field.on_change = _validate
+        iface_dd.on_select = _validate
+        metric_field.on_change = _validate
+        persistent_cb.on_change = _validate
+
+        def _on_submit(_ev: ft.ControlEvent) -> None:
+            ok, msg, val = validate_route_input(
+                dest_field.value or "",
+                nh_field.value or "",
+                iface_dd.value or 0,
+                metric_field.value or "",
+                bool(persistent_cb.value),
+            )
+            if not ok or val is None:
+                _validate()
+                return
+            self.page.pop_dialog()
+            self.page.run_task(
+                self._add_route_task,
+                val.destination,
+                val.next_hop,
+                val.interface_index,
+                val.metric,
+                val.persistent,
+            )
+
+        add_btn.on_click = _on_submit
+
+        dlg = ft.AlertDialog(
+            modal=True,
+            title=ft.Text("Añadir ruta IPv4"),
+            content=ft.Container(
+                width=460,
+                content=ft.Column(
+                    controls=[
+                        dest_field,
+                        nh_field,
+                        iface_dd,
+                        metric_field,
+                        persistent_cb,
+                        summary_hint,
+                    ],
+                    spacing=12,
+                    tight=True,
+                ),
+            ),
+            actions=[
+                ft.TextButton("Cancelar", on_click=lambda _ev: self.page.pop_dialog()),
+                add_btn,
+            ],
+            actions_alignment=ft.MainAxisAlignment.END,
+        )
+        self.page.show_dialog(dlg)
+
+    async def _add_route_task(
+        self,
+        destination: str,
+        next_hop: str,
+        interface_index: int,
+        metric: int,
+        persistent: bool,
+    ) -> None:
+        self._set_busy(True, f"Añadiendo ruta {destination}...")
+        try:
+            ok, msg = await asyncio.to_thread(
+                add_route, destination, next_hop, interface_index, metric, persistent
+            )
+        except Exception as exc:
+            ok, msg = False, str(exc)
+        finally:
+            self._set_busy(False)
+
+        if ok:
+            self._show_snack(msg)
+            await self.refresh_routes()
+        else:
+            self._show_error_dialog("Error al añadir ruta", msg)
+
+    def _on_delete_route_clicked(self, route: Route) -> None:
+        if not self._is_admin:
+            return
+
+        body_controls: list[ft.Control] = []
+        if route.is_default:
+            body_controls.append(
+                ft.Container(
+                    bgcolor=ft.Colors.ERROR_CONTAINER,
+                    border_radius=ft.BorderRadius.all(12),
+                    padding=ft.Padding.all(12),
+                    content=ft.Row(
+                        controls=[
+                            ft.Icon(
+                                ft.Icons.WARNING_AMBER,
+                                color=ft.Colors.ERROR,
+                                size=24,
+                            ),
+                            ft.Text(
+                                "¡ADVERTENCIA! Estás a punto de eliminar la ruta por defecto (0.0.0.0/0). "
+                                "Esto desconectará el acceso a Internet y a otras redes hasta que vuelvas "
+                                "a crearla o renueves DHCP.",
+                                size=13,
+                                weight=ft.FontWeight.W_600,
+                                color=ft.Colors.ERROR,
+                                expand=True,
+                            ),
+                        ],
+                        spacing=10,
+                        vertical_alignment=ft.CrossAxisAlignment.START,
+                    ),
+                )
+            )
+
+        body_controls.append(
+            ft.Text("¿Deseas eliminar la siguiente ruta IPv4 de la tabla de enrutamiento?")
+        )
+        body_controls.append(
+            ft.Container(
+                bgcolor=ft.Colors.SURFACE_CONTAINER_HIGH,
+                border_radius=ft.BorderRadius.all(12),
+                padding=ft.Padding.all(14),
+                content=ft.Column(
+                    controls=[
+                        self._summary_row("Destino", route.destination, mono=True),
+                        self._summary_row("Puerta de enlace", route.next_hop, mono=True),
+                        self._summary_row(
+                            "Interfaz", f"{route.interface_alias} (#{route.interface_index})"
+                        ),
+                        self._summary_row("Métrica", str(route.metric), mono=True),
+                    ],
+                    spacing=6,
+                    tight=True,
+                ),
+            )
+        )
+
+        self._open_confirm_dialog(
+            title=(
+                "Eliminar ruta por defecto (0.0.0.0/0)"
+                if route.is_default
+                else "Eliminar ruta IPv4"
+            ),
+            content=ft.Column(body_controls, spacing=12, tight=True),
+            confirm_label="Eliminar ruta",
+            destructive=True,
+            on_confirm=lambda: self.page.run_task(
+                self._delete_route_task,
+                route.destination,
+                route.interface_index,
+                route.next_hop,
+            ),
+        )
+
+    async def _delete_route_task(
+        self, destination: str, interface_index: int, next_hop: str
+    ) -> None:
+        self._set_busy(True, f"Eliminando ruta {destination}...")
+        try:
+            ok, msg = await asyncio.to_thread(
+                delete_route, destination, interface_index, next_hop
+            )
+        except Exception as exc:
+            ok, msg = False, str(exc)
+        finally:
+            self._set_busy(False)
+
+        if ok:
+            self._show_snack(msg)
+            await self.refresh_routes()
+        else:
+            self._show_error_dialog("Error al eliminar ruta", msg)
+
+    async def refresh_routes(self, silent: bool = False) -> None:
+        if self._routes_refresh_in_flight or self._closed:
+            return
+        self._routes_refresh_in_flight = True
+        if not silent:
+            self._set_busy(True, "Consultando tabla de rutas IPv4...")
+        try:
+            routes = await asyncio.to_thread(list_routes)
+        except Exception as exc:
+            self._routes_refresh_in_flight = False
+            if not silent:
+                self._set_busy(False, f"Error al consultar rutas: {exc}")
+            return
+
+        self._routes_refresh_in_flight = False
+        if self._closed:
+            return
+
+        self._routes = routes
+        self._routes_loaded_once = True
+        if not silent:
+            self._timestamp_text.value = (
+                f"Última actualización: {datetime.now().strftime('%H:%M:%S')}"
+            )
+        if self._current_page_key == "routes":
+            self._render_routes_view()
+        elif self._current_page_key == "interfaces":
+            # Actualiza el contador "Rutas de esta interfaz (N)" sin tocar el formulario
+            self._iface_detail_host.content = self._build_interface_detail_card(
+                self._get_selected_interface()
+            )
+
+        if silent:
+            self.page.update()
+        else:
+            self._set_busy(False)
+
+    # ------------------------------------------------------------------
+    # Vista 5: Diagnóstico (Ping desde interfaz + Tracert)
+    # ------------------------------------------------------------------
+    def _build_diag_view(self) -> ft.Control:
+        border = ft.OutlineInputBorder(border_radius=12)
+
+        self._diag_iface_dd = ft.Dropdown(
+            label="Interfaz de origen (Up con IPv4)",
+            border=border,
+            dense=True,
+            expand=True,
+            options=[],
+            on_select=self._on_diag_iface_change,
+        )
+        self._diag_target_field = ft.TextField(
+            label="Destino (IPv4 o nombre de host)",
+            hint_text="Ej. 8.8.8.8, 1.1.1.1 o dominio.com",
+            border=border,
+            dense=True,
+            text_style=ft.TextStyle(font_family=MONO_FONT),
+            expand=True,
+            on_change=self._on_diag_target_change,
+            on_submit=lambda _e: self._on_diag_ping_toggle(None),
+        )
+        self._diag_quick_chips_row = ft.Row(
+            spacing=8,
+            wrap=True,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        )
+
+        self._diag_count_field = ft.TextField(
+            label="Paquetes",
+            value="4",
+            width=105,
+            dense=True,
+            border=border,
+            text_style=ft.TextStyle(font_family=MONO_FONT),
+        )
+        self._diag_continuous_switch = ft.Switch(
+            value=False,
+            scale=0.85,
+            on_change=self._on_diag_continuous_toggle,
+        )
+        self._diag_size_field = ft.TextField(
+            label="Tamaño (B)",
+            value="32",
+            width=115,
+            dense=True,
+            border=border,
+            text_style=ft.TextStyle(font_family=MONO_FONT),
+        )
+        self._diag_timeout_field = ft.TextField(
+            label="Timeout (ms)",
+            value="1000",
+            width=125,
+            dense=True,
+            border=border,
+            text_style=ft.TextStyle(font_family=MONO_FONT),
+        )
+
+        self._diag_ping_btn = ft.FilledButton(
+            "Iniciar ping",
+            icon=ft.Icons.PLAY_ARROW,
+            on_click=self._on_diag_ping_toggle,
+        )
+        self._diag_tracert_btn = ft.OutlinedButton(
+            "Tracert",
+            icon=ft.Icons.TIMELINE,
+            tooltip="Ejecuta tracert -d (usa la tabla de rutas del sistema)",
+            on_click=self._on_diag_tracert_clicked,
+        )
+        self._diag_clear_btn = ft.TextButton(
+            "Limpiar",
+            icon=ft.Icons.CLEAR_ALL,
+            on_click=self._on_diag_clear,
+        )
+        self._diag_ring = ft.ProgressRing(
+            width=20,
+            height=20,
+            stroke_width=2.5,
+            visible=False,
+        )
+
+        config_card = ft.Card(
+            variant=ft.CardVariant.OUTLINED,
+            bgcolor=ft.Colors.SURFACE_CONTAINER_LOWEST,
+            shape=ft.RoundedRectangleBorder(
+                radius=16,
+                side=ft.BorderSide(1, ft.Colors.OUTLINE_VARIANT),
+            ),
+            margin=0,
+            content=ft.Container(
+                padding=ft.Padding.all(18),
+                content=ft.Column(
+                    controls=[
+                        ft.Row(
+                            controls=[self._diag_iface_dd, self._diag_target_field],
+                            spacing=14,
+                            vertical_alignment=ft.CrossAxisAlignment.START,
+                        ),
+                        self._diag_quick_chips_row,
+                        ft.Row(
+                            controls=[
+                                self._diag_count_field,
+                                ft.Row(
+                                    controls=[
+                                        ft.Text(
+                                            "Continuo (-t)",
+                                            size=13,
+                                            color=ft.Colors.ON_SURFACE_VARIANT,
+                                        ),
+                                        self._diag_continuous_switch,
+                                    ],
+                                    spacing=4,
+                                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                                ),
+                                self._diag_size_field,
+                                self._diag_timeout_field,
+                            ],
+                            spacing=14,
+                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                        ),
+                        ft.Row(
+                            controls=[
+                                self._diag_ping_btn,
+                                self._diag_tracert_btn,
+                                self._diag_clear_btn,
+                                self._diag_ring,
+                                ft.Container(expand=True),
+                                ft.Text(
+                                    "Tracert usa la ruta del sistema",
+                                    size=11,
+                                    color=ft.Colors.ON_SURFACE_VARIANT,
+                                ),
+                            ],
+                            spacing=10,
+                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                        ),
+                    ],
+                    spacing=10,
+                ),
+            ),
+        )
+
+        # Fila de tarjetas de estadísticas
+        self._stat_sent_val = ft.Text("0", size=18, weight=ft.FontWeight.W_700, font_family=MONO_FONT)
+        self._stat_recv_val = ft.Text("0", size=18, weight=ft.FontWeight.W_700, font_family=MONO_FONT)
+        self._stat_loss_val = ft.Text("0%", size=18, weight=ft.FontWeight.W_700, font_family=MONO_FONT)
+        self._stat_rtt_val = ft.Text("—", size=16, weight=ft.FontWeight.W_700, font_family=MONO_FONT)
+
+        def _stat_tile(label: str, value_ctrl: ft.Text, icon: ft.IconData) -> ft.Container:
+            return ft.Container(
+                expand=True,
+                bgcolor=ft.Colors.SURFACE_CONTAINER_LOW,
+                border=ft.Border.all(1, ft.Colors.OUTLINE_VARIANT),
+                border_radius=ft.BorderRadius.all(14),
+                padding=ft.Padding.symmetric(horizontal=14, vertical=10),
+                content=ft.Row(
+                    controls=[
+                        ft.Icon(icon, size=20, color=ft.Colors.PRIMARY),
+                        ft.Column(
+                            controls=[
+                                ft.Text(label, size=11, color=ft.Colors.ON_SURFACE_VARIANT),
+                                value_ctrl,
+                            ],
+                            spacing=2,
+                            expand=True,
+                        ),
+                    ],
+                    spacing=10,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
+            )
+
+        stats_row = ft.Row(
+            controls=[
+                _stat_tile("Enviados", self._stat_sent_val, ft.Icons.NETWORK_PING),
+                _stat_tile("Recibidos", self._stat_recv_val, ft.Icons.CHECK_CIRCLE_OUTLINE),
+                _stat_tile("Perdidos", self._stat_loss_val, ft.Icons.ERROR_OUTLINE),
+                _stat_tile("Mín / Media / Máx", self._stat_rtt_val, ft.Icons.SPEED),
+            ],
+            spacing=10,
+        )
+
+        # Sparkline de latencia en vivo (últimos 50 RTTs)
+        self._sparkline_scale_text = ft.Text(
+            "Sin muestras", size=11, color=ft.Colors.ON_SURFACE_VARIANT
+        )
+        self._sparkline_bars_row = ft.Row(
+            spacing=3,
+            alignment=ft.MainAxisAlignment.START,
+            vertical_alignment=ft.CrossAxisAlignment.END,
+            height=46,
+        )
+        sparkline_card = ft.Card(
+            variant=ft.CardVariant.OUTLINED,
+            bgcolor=ft.Colors.SURFACE_CONTAINER_LOWEST,
+            shape=ft.RoundedRectangleBorder(
+                radius=16,
+                side=ft.BorderSide(1, ft.Colors.OUTLINE_VARIANT),
+            ),
+            margin=0,
+            content=ft.Container(
+                padding=ft.Padding.symmetric(horizontal=16, vertical=10),
+                content=ft.Column(
+                    controls=[
+                        ft.Row(
+                            controls=[
+                                ft.Text(
+                                    "Latencia en vivo (últimos 50 paquetes)",
+                                    size=12,
+                                    weight=ft.FontWeight.W_600,
+                                    color=ft.Colors.ON_SURFACE_VARIANT,
+                                    expand=True,
+                                ),
+                                self._sparkline_scale_text,
+                            ],
+                        ),
+                        self._sparkline_bars_row,
+                    ],
+                    spacing=6,
+                ),
+            ),
+        )
+
+        # Consola monospace desplazable con auto-scroll
+        self._diag_console_list = ft.ListView(
+            expand=True,
+            spacing=2,
+            auto_scroll=True,
+            padding=ft.Padding.all(14),
+            controls=[
+                ft.Text(
+                    "Listo. Selecciona una interfaz y un destino, y pulsa «Iniciar ping».",
+                    font_family=MONO_FONT,
+                    size=12,
+                    color=ft.Colors.ON_SURFACE_VARIANT,
+                )
+            ],
+        )
+        console_card = ft.Card(
+            variant=ft.CardVariant.OUTLINED,
+            bgcolor=ft.Colors.SURFACE_CONTAINER_HIGHEST,
+            shape=ft.RoundedRectangleBorder(
+                radius=16,
+                side=ft.BorderSide(1, ft.Colors.OUTLINE_VARIANT),
+            ),
+            margin=0,
+            expand=True,
+            content=ft.Container(
+                expand=True,
+                content=self._diag_console_list,
+            ),
+        )
+
+        return ft.Column(
+            controls=[
+                config_card,
+                stats_row,
+                sparkline_card,
+                console_card,
+            ],
+            spacing=12,
+            expand=True,
+        )
+
+    def _get_diag_eligible_interfaces(self) -> list[NetInterface]:
+        return [i for i in self._all_interfaces if i.status == "Up" and bool(i.ipv4)]
+
+    def _get_diag_selected_interface(self) -> Optional[NetInterface]:
+        eligible = self._get_diag_eligible_interfaces()
+        if not eligible:
+            return None
+        for iface in eligible:
+            if iface.alias == self._diag_selected_alias:
+                return iface
+        return eligible[0]
+
+    def _sync_diag_interfaces(self) -> None:
+        eligible = self._get_diag_eligible_interfaces()
+        options = [
+            ft.DropdownOption(key=i.alias, text=f"{i.alias} — {i.ipv4}")
+            for i in eligible
+        ]
+        self._diag_iface_dd.options = options
+
+        if eligible:
+            aliases = [i.alias for i in eligible]
+            if self._diag_selected_alias not in aliases:
+                self._diag_selected_alias = aliases[0]
+            self._diag_iface_dd.value = self._diag_selected_alias
+            self._diag_iface_dd.disabled = self._diag_running
+        else:
+            self._diag_selected_alias = None
+            self._diag_iface_dd.value = None
+            self._diag_iface_dd.disabled = True
+
+        self._render_diag_quick_chips()
+        self._update_diag_controls_state()
+
+    def _render_diag_quick_chips(self) -> None:
+        iface = self._get_diag_selected_interface()
+        chips: list[ft.Control] = [
+            ft.Text("Accesos rápidos:", size=12, color=ft.Colors.ON_SURFACE_VARIANT)
+        ]
+
+        def _make_chip(label: str, target_val: str) -> ft.Chip:
+            return ft.Chip(
+                label=ft.Text(label, size=12),
+                disabled=self._diag_running,
+                on_click=lambda _e, t=target_val: self._set_diag_target(t),
+            )
+
+        if iface is not None and iface.gateway:
+            chips.append(_make_chip(f"Puerta de enlace ({iface.gateway})", iface.gateway))
+        chips.append(_make_chip("8.8.8.8", "8.8.8.8"))
+        chips.append(_make_chip("1.1.1.1", "1.1.1.1"))
+        self._diag_quick_chips_row.controls = chips
+
+    def _set_diag_target(self, target: str) -> None:
+        self._diag_target_field.value = target
+        self._diag_target_field.error = None
+        self.page.update()
+
+    def _open_diag_for_interface(self, alias: str) -> None:
+        self._diag_selected_alias = alias
+        self._sync_diag_interfaces()
+        iface = self._get_diag_selected_interface()
+        if iface is not None and iface.gateway and not (self._diag_target_field.value or "").strip():
+            self._diag_target_field.value = iface.gateway
+            self._diag_target_field.error = None
+        self._switch_to_page("diag")
+
+    def _on_diag_iface_change(self, e: ft.ControlEvent) -> None:
+        self._diag_selected_alias = str(e.control.value or "") or None
+        self._render_diag_quick_chips()
+        self.page.update()
+
+    def _on_diag_target_change(self, _e: ft.ControlEvent) -> None:
+        raw = (self._diag_target_field.value or "").strip()
+        if not raw:
+            self._diag_target_field.error = None
+        else:
+            ok, msg, _ = validate_diag_target(raw)
+            self._diag_target_field.error = None if ok else msg
+        self.page.update()
+
+    def _on_diag_continuous_toggle(self, _e: ft.ControlEvent) -> None:
+        self._update_diag_controls_state()
+        self.page.update()
+
+    def _update_diag_controls_state(self) -> None:
+        running = self._diag_running
+        has_iface = self._get_diag_selected_interface() is not None
+        continuous = bool(self._diag_continuous_switch.value)
+
+        self._diag_iface_dd.disabled = running or (not has_iface)
+        self._diag_target_field.disabled = running
+        self._diag_count_field.disabled = running or continuous
+        self._diag_continuous_switch.disabled = running
+        self._diag_size_field.disabled = running
+        self._diag_timeout_field.disabled = running
+        self._diag_tracert_btn.disabled = running
+        self._diag_clear_btn.disabled = running
+        self._diag_ring.visible = running
+
+        if running:
+            self._diag_ping_btn.content = "Detener"
+            self._diag_ping_btn.icon = ft.Icons.STOP
+            self._diag_ping_btn.style = ft.ButtonStyle(
+                bgcolor=ft.Colors.ERROR,
+                color=ft.Colors.ON_ERROR,
+            )
+            self._diag_ping_btn.disabled = False
+        else:
+            self._diag_ping_btn.content = "Iniciar ping"
+            self._diag_ping_btn.icon = ft.Icons.PLAY_ARROW
+            self._diag_ping_btn.style = None
+            self._diag_ping_btn.disabled = not has_iface
+
+    def _format_ms(self, val: Optional[float]) -> str:
+        if val is None:
+            return "—"
+        if val < 1.0:
+            return "<1"
+        if abs(val - round(val)) < 0.05:
+            return f"{int(round(val))}"
+        return f"{val:.1f}"
+
+    def _render_diag_stats(self, stats: PingStats) -> None:
+        self._diag_stats = stats
+        self._stat_sent_val.value = str(stats.sent)
+        self._stat_recv_val.value = str(stats.received)
+        self._stat_loss_val.value = f"{stats.lost} ({stats.loss_pct:.0f}%)"
+        self._stat_loss_val.color = (
+            ft.Colors.ERROR if stats.lost > 0 else ft.Colors.ON_SURFACE
+        )
+        if stats.min_ms is not None and stats.avg_ms is not None and stats.max_ms is not None:
+            self._stat_rtt_val.value = (
+                f"{self._format_ms(stats.min_ms)} / "
+                f"{self._format_ms(stats.avg_ms)} / "
+                f"{self._format_ms(stats.max_ms)} ms"
+            )
+        else:
+            self._stat_rtt_val.value = "—"
+
+        self._render_diag_sparkline(stats.rtts)
+
+    def _render_diag_sparkline(self, rtts: list[Optional[float]]) -> None:
+        samples = rtts[-50:]
+        if not samples:
+            self._sparkline_scale_text.value = "Sin muestras"
+            self._sparkline_bars_row.controls = []
+            return
+
+        valid = [r for r in samples if r is not None]
+        max_rtt = max(valid) if valid else 1.0
+        scale_top = max(max_rtt, 10.0)
+        self._sparkline_scale_text.value = (
+            f"Máx: {self._format_ms(max_rtt)} ms · {len(samples)} muestras"
+            if valid
+            else f"{len(samples)} sin respuesta"
+        )
+
+        bars: list[ft.Control] = []
+        for idx, rtt in enumerate(samples, start=1):
+            if rtt is None:
+                bars.append(
+                    ft.Container(
+                        width=8,
+                        height=10,
+                        bgcolor=ft.Colors.ERROR,
+                        border_radius=ft.BorderRadius.all(3),
+                        tooltip=f"#{idx}: Tiempo agotado / perdido",
+                    )
+                )
+            else:
+                ratio = min(1.0, max(0.12, rtt / scale_top))
+                bar_h = max(6, int(round(ratio * 42)))
+                if rtt <= 50:
+                    color = ft.Colors.PRIMARY
+                elif rtt <= 150:
+                    color = ft.Colors.AMBER_700
+                else:
+                    color = ft.Colors.ERROR
+                bars.append(
+                    ft.Container(
+                        width=8,
+                        height=bar_h,
+                        bgcolor=color,
+                        border_radius=ft.BorderRadius.all(3),
+                        tooltip=f"#{idx}: {self._format_ms(rtt)} ms",
+                    )
+                )
+        self._sparkline_bars_row.controls = bars
+
+    def _append_diag_line(self, line: str, *, muted: bool = False, is_error: bool = False) -> None:
+        if self._closed:
+            return
+        color = (
+            ft.Colors.ERROR
+            if is_error
+            else (ft.Colors.ON_SURFACE_VARIANT if muted else ft.Colors.ON_SURFACE)
+        )
+        self._diag_console_list.controls.append(
+            ft.Text(
+                line,
+                font_family=MONO_FONT,
+                size=12,
+                color=color,
+                selectable=True,
+            )
+        )
+        if len(self._diag_console_list.controls) > self._diag_max_console_lines:
+            del self._diag_console_list.controls[:50]
+
+    def _on_diag_clear(self, _e: ft.ControlEvent) -> None:
+        if self._diag_running:
+            return
+        self._diag_console_list.controls = [
+            ft.Text(
+                "Consola limpiada.",
+                font_family=MONO_FONT,
+                size=12,
+                color=ft.Colors.ON_SURFACE_VARIANT,
+            )
+        ]
+        self._render_diag_stats(PingStats())
+        self.page.update()
+
+    def _on_diag_ping_toggle(self, _e: Optional[ft.ControlEvent]) -> None:
+        if self._diag_running:
+            self._diag_stop_event.set()
+            self._status_text.value = "Deteniendo diagnóstico..."
+            self.page.update()
+            return
+
+        iface = self._get_diag_selected_interface()
+        if iface is None or not iface.ipv4:
+            self._show_snack("No hay ninguna interfaz conectada con dirección IPv4.")
+            return
+
+        target = (self._diag_target_field.value or "").strip()
+        ok_t, msg_t, clean_target = validate_diag_target(target)
+        if not ok_t:
+            self._diag_target_field.error = msg_t
+            self.page.update()
+            return
+        self._diag_target_field.error = None
+
+        continuous = bool(self._diag_continuous_switch.value)
+        self._diag_count_field.error = None
+        self._diag_size_field.error = None
+        self._diag_timeout_field.error = None
+
+        try:
+            count = 4 if continuous else int((self._diag_count_field.value or "4").strip())
+            if not continuous and not (1 <= count <= 1000):
+                raise ValueError("1..1000")
+        except ValueError:
+            self._diag_count_field.error = "1-1000"
+            self.page.update()
+            return
+
+        try:
+            size = int((self._diag_size_field.value or "32").strip())
+            if not (0 <= size <= 65500):
+                raise ValueError("0..65500")
+        except ValueError:
+            self._diag_size_field.error = "0-65500"
+            self.page.update()
+            return
+
+        try:
+            timeout_ms = int((self._diag_timeout_field.value or "1000").strip())
+            if not (100 <= timeout_ms <= 30000):
+                raise ValueError("100..30000")
+        except ValueError:
+            self._diag_timeout_field.error = "100-30000"
+            self.page.update()
+            return
+
+        self.page.run_task(
+            self._run_ping_task,
+            clean_target,
+            iface.alias,
+            iface.ipv4,
+            count,
+            size,
+            timeout_ms,
+            continuous,
+        )
+
+    async def _run_ping_task(
+        self,
+        target: str,
+        iface_alias: str,
+        source_ip: str,
+        count: int,
+        size: int,
+        timeout_ms: int,
+        continuous: bool,
+    ) -> None:
+        self._diag_running = True
+        self._diag_mode = "ping"
+        self._diag_stop_event = threading.Event()
+        self._diag_console_list.controls = []
+        self._render_diag_stats(PingStats())
+        mode_desc = "-t (continuo)" if continuous else f"-n {count}"
+        self._append_diag_line(
+            f"> ping {mode_desc} -l {size} -w {timeout_ms} -S {source_ip} ({iface_alias}) {target}",
+            muted=True,
+        )
+        self._render_diag_quick_chips()
+        self._update_diag_controls_state()
+        self._status_text.value = f"Ejecutando ping a {target} desde {iface_alias} ({source_ip})..."
+        self.page.update()
+
+        loop = asyncio.get_running_loop()
+
+        def _on_line(line: str) -> None:
+            def _apply() -> None:
+                if self._closed:
+                    return
+                self._append_diag_line(line)
+                self.page.update()
+
+            loop.call_soon_threadsafe(_apply)
+
+        def _on_stats(snapshot: PingStats) -> None:
+            def _apply() -> None:
+                if self._closed:
+                    return
+                self._render_diag_stats(snapshot)
+                self.page.update()
+
+            loop.call_soon_threadsafe(_apply)
+
+        try:
+            final_stats = await asyncio.to_thread(
+                ping_stream,
+                target,
+                source_ip,
+                count,
+                size,
+                timeout_ms,
+                _on_line,
+                self._diag_stop_event,
+                continuous=continuous,
+                allowed_source_ips=[source_ip],
+                callback_stats=_on_stats,
+            )
+        except Exception as exc:
+            final_stats = PingStats(error=str(exc))
+
+        self._diag_running = False
+        self._diag_mode = None
+        if self._closed:
+            return
+
+        self._render_diag_stats(final_stats)
+        if final_stats.error:
+            self._append_diag_line(f"Error: {final_stats.error}", is_error=True)
+            self._status_text.value = f"Error en ping: {final_stats.error}"
+        elif final_stats.stopped:
+            self._append_diag_line("— Ping detenido por el usuario —", muted=True)
+            self._status_text.value = "Ping detenido."
+        else:
+            self._status_text.value = (
+                f"Ping completado: {final_stats.received}/{final_stats.sent} recibidos "
+                f"({final_stats.loss_pct:.0f}% perdidos)."
+            )
+
+        self._render_diag_quick_chips()
+        self._update_diag_controls_state()
+        self.page.update()
+
+    def _on_diag_tracert_clicked(self, _e: ft.ControlEvent) -> None:
+        if self._diag_running:
+            return
+        target = (self._diag_target_field.value or "").strip()
+        ok_t, msg_t, clean_target = validate_diag_target(target)
+        if not ok_t:
+            self._diag_target_field.error = msg_t
+            self.page.update()
+            return
+        self._diag_target_field.error = None
+
+        try:
+            timeout_ms = int((self._diag_timeout_field.value or "1000").strip())
+            if not (100 <= timeout_ms <= 30000):
+                raise ValueError("100..30000")
+        except ValueError:
+            self._diag_timeout_field.error = "100-30000"
+            self.page.update()
+            return
+
+        self.page.run_task(self._run_tracert_task, clean_target, timeout_ms)
+
+    async def _run_tracert_task(self, target: str, timeout_ms: int) -> None:
+        self._diag_running = True
+        self._diag_mode = "tracert"
+        self._diag_stop_event = threading.Event()
+        self._diag_console_list.controls = []
+        self._append_diag_line(
+            f"> tracert -d -w {timeout_ms} {target}  (usa la ruta del sistema)",
+            muted=True,
+        )
+        self._render_diag_quick_chips()
+        self._update_diag_controls_state()
+        self._status_text.value = f"Ejecutando tracert hacia {target}..."
+        self.page.update()
+
+        loop = asyncio.get_running_loop()
+
+        def _on_line(line: str) -> None:
+            def _apply() -> None:
+                if self._closed:
+                    return
+                self._append_diag_line(line)
+                self.page.update()
+
+            loop.call_soon_threadsafe(_apply)
+
+        try:
+            ok, msg = await asyncio.to_thread(
+                tracert_stream,
+                target,
+                timeout_ms,
+                30,
+                _on_line,
+                self._diag_stop_event,
+            )
+        except Exception as exc:
+            ok, msg = False, str(exc)
+
+        self._diag_running = False
+        self._diag_mode = None
+        if self._closed:
+            return
+
+        self._append_diag_line(f"— {msg} —", muted=ok, is_error=not ok)
+        self._status_text.value = msg
+        self._render_diag_quick_chips()
+        self._update_diag_controls_state()
+        self.page.update()
+
+    # ------------------------------------------------------------------
+    # Carga asíncrona de interfaces y Wi-Fi
+    # ------------------------------------------------------------------
+    async def refresh_interfaces(self, prefill_form: bool = False) -> None:
+        if self._refresh_in_flight or self._closed:
+            return
+        self._refresh_in_flight = True
+        include_virtual = self._show_virtual
+
+        self._set_busy(True, "Consultando interfaces de red...")
+        try:
+            def _fetch() -> tuple[list[NetInterface], list[NetInterface], bool]:
+                all_ifaces = list_interfaces(include_virtual=True)
+                has_wifi = any(i.type == "Wi-Fi" for i in all_ifaces)
+                visible = (
+                    all_ifaces
+                    if include_virtual
+                    else [i for i in all_ifaces if not i.is_virtual]
+                )
+                return all_ifaces, visible, has_wifi
+
+            all_ifaces, ifaces, has_wifi = await asyncio.to_thread(_fetch)
+        except Exception as exc:
+            self._refresh_in_flight = False
+            self._set_busy(False, f"Error al actualizar interfaces: {exc}")
+            return
+
+        self._refresh_in_flight = False
+        if self._closed:
+            return
+
+        self._all_interfaces = all_ifaces
+        self._interfaces = ifaces
+        wifi_changed = has_wifi != self._has_wifi
+        self._has_wifi = has_wifi
+        if wifi_changed:
+            self._sync_navigation_rail()
+
+        aliases = [i.alias for i in ifaces]
+        selection_changed = False
+        if self._selected_alias not in aliases:
+            self._selected_alias = aliases[0] if aliases else None
+            selection_changed = True
+
+        self._timestamp_text.value = (
+            f"Última actualización: {datetime.now().strftime('%H:%M:%S')}"
+        )
+        self._render_interfaces_view(prefill_form=(prefill_form or selection_changed))
+        if self._current_page_key == "profiles":
+            self._render_profiles_page()
+        elif self._current_page_key == "routes":
+            self._render_routes_view()
+        elif self._current_page_key == "diag":
+            self._sync_diag_interfaces()
+        self._set_busy(False)
+
+    async def refresh_wifi_profiles(self) -> None:
+        if self._closed:
+            return
+        self._set_busy(True, "Cargando redes Wi-Fi guardadas...")
+        try:
+            def _fetch() -> tuple[list[str], set[str]]:
+                profiles = list_wifi_profiles()
+                connected = set(get_connected_ssids().values())
+                return profiles, connected
+
+            profiles, connected = await asyncio.to_thread(_fetch)
+        except Exception as exc:
+            self._set_busy(False, f"Error al cargar redes Wi-Fi: {exc}")
+            return
+
+        if self._closed:
+            return
+
+        self._wifi_profiles = profiles
+        self._wifi_connected_ssids = connected
+        self._wifi_loaded_once = True
+        self._timestamp_text.value = (
+            f"Última actualización: {datetime.now().strftime('%H:%M:%S')}"
+        )
+
+        if self._selected_wifi_name not in profiles:
+            self._selected_wifi_name = profiles[0] if profiles else None
+            self._selected_wifi_details = None
+
+        self._render_wifi_list()
+        if self._selected_wifi_name is None:
+            self._render_wifi_detail(None)
+        self._set_busy(False)
+
+        if self._selected_wifi_name:
+            await self._load_wifi_details_task(self._selected_wifi_name)
+
+        # Prefetch suave del tipo de seguridad para las tarjetas visibles
+        if self._wifi_prefetch_task is not None and not self._wifi_prefetch_task.done():
+            self._wifi_prefetch_task.cancel()
+        remaining = [p for p in profiles if p not in self._wifi_details_cache][:25]
+        if remaining and not self._closed:
+            self._wifi_prefetch_task = self.page.run_task(
+                self._prefetch_wifi_security_subtitles, remaining
+            )
+
+    # ------------------------------------------------------------------
+    # Controles del AppBar y auto-actualización
+    # ------------------------------------------------------------------
+    def _on_toggle_virtual(self, e: ft.ControlEvent) -> None:
+        self._show_virtual = bool(e.control.value)
+        self.page.run_task(self.refresh_interfaces, False)
+
+    def _on_toggle_auto_refresh(self, e: ft.ControlEvent) -> None:
+        self._auto_refresh_enabled = bool(e.control.value)
+        if self._auto_refresh_task is not None:
+            self._auto_refresh_task.cancel()
+            self._auto_refresh_task = None
+        if self._auto_refresh_enabled:
+            self._auto_refresh_task = self.page.run_task(self._auto_refresh_loop)
+
+    async def _auto_refresh_loop(self) -> None:
+        try:
+            while self._auto_refresh_enabled and not self._closed:
+                await asyncio.sleep(5)
+                if not self._auto_refresh_enabled or self._closed:
+                    break
+                if self._current_page_key == "wifi" and self._has_wifi:
+                    await self.refresh_wifi_profiles()
+                elif self._current_page_key == "routes":
+                    await self.refresh_routes()
+                elif self._current_page_key == "diag":
+                    if not self._diag_running and not self._refresh_in_flight:
+                        await self.refresh_interfaces(prefill_form=False)
+                elif not self._refresh_in_flight:
+                    await self.refresh_interfaces(prefill_form=False)
+        except asyncio.CancelledError:
+            return
+
+    def _on_manual_refresh(self, _e: ft.ControlEvent) -> None:
+        if self._current_page_key == "wifi" and self._has_wifi:
+            self.page.run_task(self.refresh_wifi_profiles)
+        elif self._current_page_key == "routes":
+            self.page.run_task(self.refresh_routes)
+        else:
+            self.page.run_task(self.refresh_interfaces, not self._form_dirty)
+
+    async def _on_restart_as_admin(self, _e: ft.ControlEvent) -> None:
+        ok, msg = await asyncio.to_thread(restart_as_admin)
+        if ok:
+            self._on_page_close()
+            await self.page.window.close()
+        else:
+            self._show_error_dialog("Elevación de permisos (UAC)", msg)
+
+    # ------------------------------------------------------------------
+    # Utilidades de UI: ocupado, portapapeles, SnackBar y AlertDialog
+    # ------------------------------------------------------------------
+    def _set_busy(self, busy: bool, message: str = "") -> None:
+        if busy:
+            self._busy_ops += 1
+            self._global_progress.visible = True
+            if message:
+                self._status_text.value = message
+        else:
+            self._busy_ops = max(0, self._busy_ops - 1)
+            if self._busy_ops == 0:
+                self._global_progress.visible = False
+                self._status_text.value = message or "Listo"
+            elif message:
+                self._status_text.value = message
+
+        self._update_form_state()
+        self._add_route_fab.disabled = (not self._is_admin) or (self._busy_ops > 0)
+        if self._current_page_key == "profiles":
+            self._render_profiles_page()
+        elif self._current_page_key == "routes":
+            self._render_routes_view()
+        if not self._closed:
+            self.page.update()
+
+    async def _copy_to_clipboard(self, value: str, feedback: str) -> None:
+        try:
+            await self.clipboard.set(value)
+            self._show_snack(feedback)
+        except Exception as exc:
+            self._show_error_dialog("Portapapeles", f"No se pudo copiar al portapapeles: {exc}")
+
+    def _show_snack(self, message: str) -> None:
+        if self._closed:
+            return
+        snack = ft.SnackBar(
+            content=ft.Text(message),
+            behavior=ft.SnackBarBehavior.FLOATING,
+            duration=3500,
+        )
+        self.page.show_dialog(snack)
+
+    def _show_error_dialog(self, title: str, details: str) -> None:
+        if self._closed:
+            return
+        dlg = ft.AlertDialog(
+            modal=True,
+            icon=ft.Icon(ft.Icons.ERROR_OUTLINE, color=ft.Colors.ERROR, size=28),
+            title=ft.Text(title),
+            content=ft.Container(
+                width=460,
+                content=ft.Column(
+                    controls=[
+                        ft.Text(details, selectable=True, size=13),
+                    ],
+                    scroll=ft.ScrollMode.AUTO,
+                    tight=True,
+                ),
+            ),
+            actions=[
+                ft.FilledButton("Aceptar", on_click=lambda _e: self.page.pop_dialog()),
+            ],
+            actions_alignment=ft.MainAxisAlignment.END,
+        )
+        self.page.show_dialog(dlg)
+
+    def _open_confirm_dialog(
+        self,
+        title: str,
+        content: ft.Control,
+        confirm_label: str,
+        on_confirm: Callable[[], None],
+        *,
+        destructive: bool = False,
+    ) -> None:
+        if self._closed:
+            return
+
+        def _confirm(_e: ft.ControlEvent) -> None:
+            self.page.pop_dialog()
+            on_confirm()
+
+        confirm_btn = ft.FilledButton(
+            confirm_label,
+            on_click=_confirm,
+            style=(
+                ft.ButtonStyle(
+                    bgcolor=ft.Colors.ERROR,
+                    color=ft.Colors.ON_ERROR,
+                )
+                if destructive
+                else None
+            ),
+        )
+        dlg = ft.AlertDialog(
+            modal=True,
+            title=ft.Text(title),
+            content=ft.Container(width=440, content=content),
+            actions=[
+                ft.TextButton("Cancelar", on_click=lambda _e: self.page.pop_dialog()),
+                confirm_btn,
+            ],
+            actions_alignment=ft.MainAxisAlignment.END,
+        )
+        self.page.show_dialog(dlg)
+
+
+async def _flet_main(page: ft.Page) -> None:
+    app = NetworkGUIApp(page)
+    await app.refresh_interfaces(prefill_form=True)
+    # Precarga silenciosa de rutas para mostrar el contador en la ficha de interfaz
+    page.run_task(app.refresh_routes, True)
 
 
 def main() -> None:
-    app = NetworkGUIApp()
-    app.mainloop()
+    ft.run(_flet_main, name=__app_name__, assets_dir=_resource_path("assets"))
 
 
 if __name__ == "__main__":

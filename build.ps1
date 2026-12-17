@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    Construye el ejecutable autocontenido dist\NetworkGUI.exe con PyInstaller.
+    Construye el ejecutable autocontenido dist\NetworkGUI.exe con Flet Pack (PyInstaller).
 #>
 
 $ErrorActionPreference = "Stop"
@@ -25,6 +25,7 @@ function Resolve-Python {
 $VenvDir = Join-Path $RepoRoot ".venv"
 $VenvPython = Join-Path $VenvDir "Scripts\python.exe"
 $VenvPip = Join-Path $VenvDir "Scripts\pip.exe"
+$VenvFlet = Join-Path $VenvDir "Scripts\flet.exe"
 
 if (-not (Test-Path $VenvPython)) {
     $SysPython = Resolve-Python
@@ -80,20 +81,21 @@ img.save(r"assets\icon.ico", format="ICO", sizes=sizes)
     Write-Host "[3/4] Icono assets\icon.ico ya presente." -ForegroundColor Cyan
 }
 
-Write-Host "[4/4] Compilando dist\NetworkGUI.exe con PyInstaller..." -ForegroundColor Cyan
+Write-Host "[4/4] Compilando dist\NetworkGUI.exe con flet pack (un solo archivo, UAC admin, cliente offline incluido)..." -ForegroundColor Cyan
 $env:PYTHONPATH = Join-Path $RepoRoot "src"
-& $VenvPython -m PyInstaller `
-    --noconfirm `
-    --clean `
-    --onefile `
-    --windowed `
-    --uac-admin `
+
+& $VenvFlet pack run.py `
+    -y `
     --name NetworkGUI `
     --icon assets\icon.ico `
-    --paths src `
-    --collect-data customtkinter `
+    --uac-admin `
     --add-data "assets\icon.ico;assets" `
-    run.py
+    --product-name "NetworkGUI" `
+    --file-description "Panel de interfaces de red para Windows" `
+    --product-version "1.0.0" `
+    --file-version "1.0.0.0" `
+    --pyinstaller-build-args=--paths=src `
+    --pyinstaller-build-args=--clean
 
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
