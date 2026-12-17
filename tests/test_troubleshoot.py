@@ -12,9 +12,9 @@ from typing import Optional
 from unittest import mock
 
 import _bootstrap  # noqa: F401
-from networkgui import troubleshoot as ts
-from networkgui.syspaths import netsh_exe, powershell_exe
-from networkgui.troubleshoot import (
+from winnettools import troubleshoot as ts
+from winnettools.syspaths import netsh_exe, powershell_exe
+from winnettools.troubleshoot import (
     CheckResult,
     DiagnosisContext,
     DnsBackup,

@@ -8,7 +8,7 @@ from collections import deque
 from unittest import mock
 
 import _bootstrap  # noqa: F401
-from networkgui.diag import PingStats, parse_ping_line, ping_stream
+from winnettools.diag import PingStats, parse_ping_line, ping_stream
 
 
 class TestPingLineParsing(unittest.TestCase):
@@ -93,8 +93,8 @@ class TestPingStatsO1Deque(unittest.TestCase):
         fake_proc.wait.return_value = 1
 
         with (
-            mock.patch("networkgui.diag.subprocess.Popen", return_value=fake_proc),
-            mock.patch("networkgui.wifi._get_oem_encoding", return_value="cp850"),
+            mock.patch("winnettools.diag.subprocess.Popen", return_value=fake_proc),
+            mock.patch("winnettools.wifi._get_oem_encoding", return_value="cp850"),
         ):
             stats = ping_stream("invalid.local", "192.168.1.50", count=4)
 

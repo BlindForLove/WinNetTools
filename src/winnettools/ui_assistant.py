@@ -8,8 +8,8 @@ from typing import Any, Optional
 
 import flet as ft
 
-from networkgui import troubleshoot as ts
-from networkgui.troubleshoot import (
+from winnettools import troubleshoot as ts
+from winnettools.troubleshoot import (
     CHECK_ORDER,
     CheckResult,
     DiagnosisContext,
@@ -17,7 +17,7 @@ from networkgui.troubleshoot import (
     FixSuggestion,
     Verdict,
 )
-from networkgui.ui_common import _outlined_card
+from winnettools.ui_common import _outlined_card
 
 _STATUS_STYLE: dict[str, tuple[Any, str]] = {
     ts.PENDING: (ft.Icons.RADIO_BUTTON_UNCHECKED, ft.Colors.OUTLINE),
@@ -40,7 +40,7 @@ _FIX_ICONS: dict[str, Any] = {
 
 
 class AssistantViewMixin:
-    """Mezcla para NetworkGUIApp: asistente de conexión."""
+    """Mezcla para WinNetToolsApp: asistente de conexión."""
 
     def _init_assistant_state(self) -> None:
         self._assist_running: bool = False
@@ -392,7 +392,7 @@ class AssistantViewMixin:
             if not self._is_admin and any(f.needs_admin for f in v.fixes):
                 col.append(
                     ft.Text(
-                        "Para aplicar arreglos, reinicia NetworkGUI como administrador.",
+                        "Para aplicar arreglos, reinicia WinNetTools como administrador.",
                         size=12,
                         color=ft.Colors.ERROR,
                     )

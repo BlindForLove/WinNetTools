@@ -11,7 +11,7 @@ Todas las conexiones se pueden atar a la IPv4 de una interfaz concreta
 (``source_address``), de modo que el tráfico sale por esa tarjeta. La velocidad final
 descarta el primer tramo de cada fase (arranque lento de TCP).
 
-El historial se guarda de forma atómica en ``%APPDATA%\\NetworkGUI\\speedtest_history.json``.
+El historial se guarda de forma atómica en ``%APPDATA%\\WinNetTools\\speedtest_history.json``.
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from networkgui import __app_name__, __version__
+from winnettools import __app_name__, __version__
 
 HOST = "speed.cloudflare.com"
 USER_AGENT = f"{__app_name__}/{__version__}"
@@ -655,7 +655,7 @@ def run_speedtest(
 
 
 # ----------------------------------------------------------------------
-# Historial (%APPDATA%\NetworkGUI\speedtest_history.json)
+# Historial (%APPDATA%\WinNetTools\speedtest_history.json)
 # ----------------------------------------------------------------------
 _HISTORY_KEYS = (
     "timestamp",
@@ -672,7 +672,7 @@ _HISTORY_KEYS = (
 def get_history_path() -> Path:
     appdata = os.environ.get("APPDATA")
     base = Path(appdata) if appdata else (Path.home() / "AppData" / "Roaming")
-    return base / "NetworkGUI" / "speedtest_history.json"
+    return base / "WinNetTools" / "speedtest_history.json"
 
 
 def _round_or_none(val: Any, nd: int = 2) -> Optional[float]:

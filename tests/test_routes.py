@@ -6,7 +6,7 @@ import os
 import unittest
 
 import _bootstrap  # noqa: F401
-from networkgui import routes
+from winnettools import routes
 
 
 class TestRouteValidation(unittest.TestCase):

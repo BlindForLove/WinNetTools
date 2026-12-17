@@ -10,8 +10,8 @@ from typing import Any, Optional
 
 import flet as ft
 
-from networkgui.ui_common import MONO_FONT, _badge_pill, _empty_state, _outlined_card
-from networkgui.wifi import NearbyNetwork, WifiScanResult, channel_usage, least_congested_24ghz
+from winnettools.ui_common import MONO_FONT, _badge_pill, _empty_state, _outlined_card
+from winnettools.wifi import NearbyNetwork, WifiScanResult, channel_usage, least_congested_24ghz
 
 _SORT_FIELDS = ("ssid", "signal", "channel", "band", "security", "bssid")
 CHANNELS_24 = tuple(range(1, 14))
@@ -28,7 +28,7 @@ def _signal_color(rssi: int) -> str:
 
 
 class WifiScanViewMixin:
-    """Mezcla para NetworkGUIApp: redes Wi-Fi cercanas."""
+    """Mezcla para WinNetToolsApp: redes Wi-Fi cercanas."""
 
     def _init_wifi_scan_state(self) -> None:
         self._wifi_segment: str = "saved"

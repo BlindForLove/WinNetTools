@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    Construye el ejecutable autocontenido dist\NetworkGUI.exe con Flet Pack (PyInstaller).
+    Construye el ejecutable autocontenido dist\WinNetTools.exe con Flet Pack (PyInstaller).
 #>
 
 $ErrorActionPreference = "Stop"
@@ -96,26 +96,26 @@ if (-not (Test-Path $IconPath) -or -not (Test-Path $IconPngPath)) {
     Write-Host "[3/4] Iconos assets\icon.ico y assets\icon.png ya presentes." -ForegroundColor Cyan
 }
 
-$OuiPath = Join-Path $RepoRoot "src\networkgui\data\oui.tsv.gz"
+$OuiPath = Join-Path $RepoRoot "src\winnettools\data\oui.tsv.gz"
 if (-not (Test-Path $OuiPath)) {
-    throw "Falta src\networkgui\data\oui.tsv.gz (fabricantes por MAC). Genéralo con: .\.venv\Scripts\python.exe tools\update_oui.py"
+    throw "Falta src\winnettools\data\oui.tsv.gz (fabricantes por MAC). Genéralo con: .\.venv\Scripts\python.exe tools\update_oui.py"
 }
 
-Write-Host "[4/4] Compilando dist\NetworkGUI.exe con flet pack (un solo archivo, UAC admin, cliente offline incluido)..." -ForegroundColor Cyan
+Write-Host "[4/4] Compilando dist\WinNetTools.exe con flet pack (un solo archivo, UAC admin, cliente offline incluido)..." -ForegroundColor Cyan
 $env:PYTHONPATH = Join-Path $RepoRoot "src"
-$AppVersion = (& $VenvPython -c "import sys; sys.path.insert(0, 'src'); import networkgui; print(networkgui.__version__)").Trim()
-if ($AppVersion -notmatch '^\d+\.\d+\.\d+$') { throw "Versión no válida en src/networkgui/__init__.py: '$AppVersion'" }
+$AppVersion = (& $VenvPython -c "import sys; sys.path.insert(0, 'src'); import winnettools; print(winnettools.__version__)").Trim()
+if ($AppVersion -notmatch '^\d+\.\d+\.\d+$') { throw "Versión no válida en src/winnettools/__init__.py: '$AppVersion'" }
 Write-Host "      Versión: $AppVersion" -ForegroundColor Cyan
 
 & $VenvFlet pack run.py `
     -y `
-    --name NetworkGUI `
+    --name WinNetTools `
     --icon assets\icon.ico `
     --uac-admin `
     --add-data "assets\icon.ico;assets" `
     --add-data "assets\icon.png;assets" `
-    --add-data "src\networkgui\data\oui.tsv.gz;networkgui\data" `
-    --product-name "NetworkGUI" `
+    --add-data "src\winnettools\data\oui.tsv.gz;winnettools\data" `
+    --product-name "WinNetTools" `
     --file-description "Panel de interfaces de red para Windows" `
     --product-version $AppVersion `
     --file-version "$AppVersion.0" `
@@ -124,13 +124,13 @@ Write-Host "      Versión: $AppVersion" -ForegroundColor Cyan
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 # Huella SHA-256 para el actualizador (se publica junto al .exe en cada release)
-$Hash = (Get-FileHash (Join-Path $RepoRoot "dist\NetworkGUI.exe") -Algorithm SHA256).Hash.ToLower()
-Set-Content -Path (Join-Path $RepoRoot "dist\NetworkGUI.exe.sha256") -Value "$Hash  NetworkGUI.exe" -Encoding ascii
+$Hash = (Get-FileHash (Join-Path $RepoRoot "dist\WinNetTools.exe") -Algorithm SHA256).Hash.ToLower()
+Set-Content -Path (Join-Path $RepoRoot "dist\WinNetTools.exe.sha256") -Value "$Hash  WinNetTools.exe" -Encoding ascii
 Write-Host "      SHA-256: $Hash" -ForegroundColor Cyan
 
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-$ExePath = Join-Path $RepoRoot "dist\NetworkGUI.exe"
+$ExePath = Join-Path $RepoRoot "dist\WinNetTools.exe"
 if (Test-Path $ExePath) {
     $SizeMB = [math]::Round((Get-Item $ExePath).Length / 1MB, 2)
     Write-Host "Compilación completada: $ExePath ($SizeMB MB)" -ForegroundColor Green

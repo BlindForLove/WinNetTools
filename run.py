@@ -1,4 +1,4 @@
-"""Entry point script for NetworkGUI (used both directly and by PyInstaller)."""
+"""Entry point script for WinNetTools (used both directly and by PyInstaller)."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ def _ensure_src_on_path() -> None:
 
 def main() -> None:
     _ensure_src_on_path()
-    from networkgui.app import main as app_main
+    from winnettools.app import main as app_main
 
     app_main()
 

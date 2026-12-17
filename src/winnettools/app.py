@@ -1,4 +1,4 @@
-"""Interfaz gráfica principal de NetworkGUI con Flet (Material Design 3)."""
+"""Interfaz gráfica principal de WinNetTools con Flet (Material Design 3)."""
 
 from __future__ import annotations
 
@@ -14,18 +14,18 @@ from typing import Any, Callable, Iterable, Optional
 
 import flet as ft
 
-from networkgui import __app_name__, __version__
-from networkgui.demo import DataProvider, get_data_provider, is_demo_mode
-from networkgui.diag import (
+from winnettools import __app_name__, __version__
+from winnettools.demo import DataProvider, get_data_provider, is_demo_mode
+from winnettools.diag import (
     PingStats,
     validate_target as validate_diag_target,
 )
-from networkgui.netconfig import (
+from winnettools.netconfig import (
     parse_mask_or_prefix,
     validate_static_config,
 )
-from networkgui.netinfo import NetInterface
-from networkgui.ports import (
+from winnettools.netinfo import NetInterface
+from winnettools.ports import (
     PortEntry,
     build_port_url,
     format_host_port,
@@ -35,23 +35,24 @@ from networkgui.ports import (
     is_entry_protected,
     is_system_port,
 )
-from networkgui.profiles import NetworkProfile
-from networkgui.routes import (
+from winnettools.profiles import NetworkProfile
+from winnettools.routes import (
     Route,
     classify_route_delete_warning,
     is_multicast_or_broadcast_route,
     validate_route_input,
 )
-from networkgui import updater
-from networkgui.ui_assistant import AssistantViewMixin
-from networkgui.ui_common import MONO_FONT, _badge_pill, _empty_state
-from networkgui.ui_lanscan import LanScanViewMixin
-from networkgui.ui_speedtest import SpeedtestViewMixin
-from networkgui.ui_wifiscan import WifiScanViewMixin
-from networkgui.wifi import WifiProfileDetails
+from winnettools import updater
+from winnettools.appdata import migrate_legacy_data
+from winnettools.ui_assistant import AssistantViewMixin
+from winnettools.ui_common import MONO_FONT, _badge_pill, _empty_state
+from winnettools.ui_lanscan import LanScanViewMixin
+from winnettools.ui_speedtest import SpeedtestViewMixin
+from winnettools.ui_wifiscan import WifiScanViewMixin
+from winnettools.wifi import WifiProfileDetails
 
 SEED_COLOR = "#1A73E8"
-APP_USER_MODEL_ID = "BlindForLove.NetworkGUI"
+APP_USER_MODEL_ID = "BlindForLove.WinNetTools"
 
 
 def _set_windows_app_user_model_id() -> None:
@@ -94,7 +95,7 @@ def _iface_icon(iface_type: str) -> ft.IconData:
     return ft.Icons.SETTINGS_ETHERNET
 
 
-class NetworkGUIApp(SpeedtestViewMixin, AssistantViewMixin, LanScanViewMixin, WifiScanViewMixin):
+class WinNetToolsApp(SpeedtestViewMixin, AssistantViewMixin, LanScanViewMixin, WifiScanViewMixin):
     """Controlador principal de la aplicación Material Design 3 en Flet."""
 
     def __init__(self, page: ft.Page) -> None:
@@ -118,7 +119,7 @@ class NetworkGUIApp(SpeedtestViewMixin, AssistantViewMixin, LanScanViewMixin, Wi
         self._auto_refresh_stop_event: Optional[asyncio.Event] = None
         self._auto_refresh_gen: int = 0
         self._show_virtual: bool = self._demo_mode and (
-            os.environ.get("NETWORKGUI_DEMO_VIRTUAL", "").strip().lower()
+            os.environ.get("WINNETTOOLS_DEMO_VIRTUAL", "").strip().lower()
             in ("1", "true", "yes", "on")
         )
 
@@ -215,7 +216,7 @@ class NetworkGUIApp(SpeedtestViewMixin, AssistantViewMixin, LanScanViewMixin, Wi
         self.page.padding = 0
         self.page.theme = ft.Theme(color_scheme_seed=SEED_COLOR, use_material3=True)
         self.page.dark_theme = ft.Theme(color_scheme_seed=SEED_COLOR, use_material3=True)
-        theme_override = os.environ.get("NETWORKGUI_THEME", "").strip().lower()
+        theme_override = os.environ.get("WINNETTOOLS_THEME", "").strip().lower()
         if theme_override == "dark":
             self.page.theme_mode = ft.ThemeMode.DARK
         elif theme_override == "light":
@@ -224,7 +225,7 @@ class NetworkGUIApp(SpeedtestViewMixin, AssistantViewMixin, LanScanViewMixin, Wi
             self.page.theme_mode = ft.ThemeMode.SYSTEM
 
         win_w, win_h = 1180, 760
-        size_override = os.environ.get("NETWORKGUI_WINDOW_SIZE", "").strip().lower()
+        size_override = os.environ.get("WINNETTOOLS_WINDOW_SIZE", "").strip().lower()
         if "x" in size_override:
             parts = size_override.split("x", 1)
             try:
@@ -582,7 +583,7 @@ class NetworkGUIApp(SpeedtestViewMixin, AssistantViewMixin, LanScanViewMixin, Wi
         # Capturas para la documentación (solo en modo demo): se envuelve todo, incluida la
         # barra superior, en un control Screenshot que se guarda como PNG al terminar.
         self._screenshot_ctrl: Optional[ft.Screenshot] = None
-        if self._demo_mode and os.environ.get("NETWORKGUI_DEMO_SCREENSHOT", "").strip():
+        if self._demo_mode and os.environ.get("WINNETTOOLS_DEMO_SCREENSHOT", "").strip():
             appbar = self.page.appbar
             self.page.appbar = None
             self._screenshot_ctrl = ft.Screenshot(
@@ -2177,7 +2178,7 @@ class NetworkGUIApp(SpeedtestViewMixin, AssistantViewMixin, LanScanViewMixin, Wi
             reveal_demo_pwd = (
                 self._demo_mode
                 and details.connected
-                and os.environ.get("NETWORKGUI_DEMO_REVEAL_WIFI", "").strip().lower()
+                and os.environ.get("WINNETTOOLS_DEMO_REVEAL_WIFI", "").strip().lower()
                 in ("1", "true", "yes", "on")
             )
             pwd_field = ft.TextField(
@@ -5610,7 +5611,7 @@ class NetworkGUIApp(SpeedtestViewMixin, AssistantViewMixin, LanScanViewMixin, Wi
             f"Actualizar a v{info.version}",
             ft.Text(
                 "Se descargará la nueva versión desde GitHub, se verificará su firma "
-                "SHA-256 y NetworkGUI se reiniciará automáticamente.\n\n"
+                "SHA-256 y WinNetTools se reiniciará automáticamente.\n\n"
                 "Si algo falla, se mantiene la versión actual.",
                 size=13,
             ),
@@ -5836,9 +5837,9 @@ class NetworkGUIApp(SpeedtestViewMixin, AssistantViewMixin, LanScanViewMixin, Wi
         self.page.show_dialog(dlg)
 
 
-async def _apply_demo_startup_state(app: NetworkGUIApp) -> None:
+async def _apply_demo_startup_state(app: WinNetToolsApp) -> None:
     """Navegación inicial opcional en modo demo (útil para demostraciones y capturas)."""
-    page_key = os.environ.get("NETWORKGUI_DEMO_PAGE", "").strip().lower()
+    page_key = os.environ.get("WINNETTOOLS_DEMO_PAGE", "").strip().lower()
     aliases = {
         "interfaces": "interfaces",
         "wifi": "wifi",
@@ -5872,7 +5873,7 @@ async def _apply_demo_startup_state(app: NetworkGUIApp) -> None:
         elif target_key == "wifi":
             await app.refresh_wifi_profiles()
         elif target_key == "assistant":
-            demo_iface = os.environ.get("NETWORKGUI_DEMO_IFACE", "Wi-Fi")
+            demo_iface = os.environ.get("WINNETTOOLS_DEMO_IFACE", "Wi-Fi")
             if any(i.alias == demo_iface for i in app._all_interfaces):
                 app._assist_selected_alias = demo_iface
                 app._assist_user_picked = True
@@ -5881,7 +5882,7 @@ async def _apply_demo_startup_state(app: NetworkGUIApp) -> None:
             await app._run_assistant_task(app._assist_selected_alias or "")
         elif target_key == "speed":
             await app.load_speed_history()
-            demo_iface = os.environ.get("NETWORKGUI_DEMO_IFACE", "Ethernet")
+            demo_iface = os.environ.get("WINNETTOOLS_DEMO_IFACE", "Ethernet")
             iface = next((i for i in app._all_interfaces if i.alias == demo_iface and i.ipv4), None)
             if iface is not None:
                 app._speed_selected_key = iface.alias
@@ -5889,7 +5890,7 @@ async def _apply_demo_startup_state(app: NetworkGUIApp) -> None:
                 app._speed_running = True
                 await app._run_speedtest_task(iface, threading.Event())
         elif target_key == "devices":
-            demo_iface = os.environ.get("NETWORKGUI_DEMO_IFACE", "Wi-Fi")
+            demo_iface = os.environ.get("WINNETTOOLS_DEMO_IFACE", "Wi-Fi")
             if any(i.alias == demo_iface for i in app._all_interfaces):
                 app._lan_selected_alias = demo_iface
                 app._sync_lan_interfaces()
@@ -5898,7 +5899,7 @@ async def _apply_demo_startup_state(app: NetworkGUIApp) -> None:
         elif target_key == "routes":
             await app.refresh_routes()
         elif target_key == "ports":
-            if os.environ.get("NETWORKGUI_DEMO_PORTS_DEV", "").strip().lower() in (
+            if os.environ.get("WINNETTOOLS_DEMO_PORTS_DEV", "").strip().lower() in (
                 "1",
                 "true",
                 "yes",
@@ -5908,7 +5909,7 @@ async def _apply_demo_startup_state(app: NetworkGUIApp) -> None:
                 app._ports_chip_dev.selected = True
             await app.refresh_ports()
         elif target_key == "diag":
-            if os.environ.get("NETWORKGUI_DEMO_PING", "").strip().lower() in (
+            if os.environ.get("WINNETTOOLS_DEMO_PING", "").strip().lower() in (
                 "1",
                 "true",
                 "yes",
@@ -5924,13 +5925,13 @@ async def _apply_demo_startup_state(app: NetworkGUIApp) -> None:
                     )
 
 
-async def _save_demo_screenshot(app: NetworkGUIApp) -> None:
-    """Guarda la captura de NETWORKGUI_DEMO_SCREENSHOT (modo demo) y cierra la ventana."""
-    target = os.environ.get("NETWORKGUI_DEMO_SCREENSHOT", "").strip()
+async def _save_demo_screenshot(app: WinNetToolsApp) -> None:
+    """Guarda la captura de WINNETTOOLS_DEMO_SCREENSHOT (modo demo) y cierra la ventana."""
+    target = os.environ.get("WINNETTOOLS_DEMO_SCREENSHOT", "").strip()
     if not target or app._screenshot_ctrl is None:
         return
     try:
-        delay = float(os.environ.get("NETWORKGUI_DEMO_SCREENSHOT_DELAY", "1.5"))
+        delay = float(os.environ.get("WINNETTOOLS_DEMO_SCREENSHOT_DELAY", "1.5"))
     except ValueError:
         delay = 1.5
     await asyncio.sleep(max(0.2, delay))
@@ -5942,7 +5943,7 @@ async def _save_demo_screenshot(app: NetworkGUIApp) -> None:
 
 
 async def _flet_main(page: ft.Page) -> None:
-    app = NetworkGUIApp(page)
+    app = WinNetToolsApp(page)
     await app.refresh_interfaces(prefill_form=True)
     if app._demo_mode:
         await app.refresh_routes(silent=True)
@@ -5957,6 +5958,7 @@ async def _flet_main(page: ft.Page) -> None:
 
 def main() -> None:
     updater.cleanup_old_executable()
+    migrate_legacy_data()
     _set_windows_app_user_model_id()
     ft.run(_flet_main, name=__app_name__, assets_dir=_resource_path("assets"))
 

@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 import _bootstrap  # noqa: F401
-from networkgui import netconfig, profiles
+from winnettools import netconfig, profiles
 
 
 class TestMaskAndStaticValidation(unittest.TestCase):
@@ -92,7 +92,7 @@ class TestSetStaticAndCimDhcp(unittest.TestCase):
                 return 1, "El objeto ya existe."
             return 0, ""
 
-        with mock.patch("networkgui.netconfig._run_cmd", side_effect=fake_run):
+        with mock.patch("winnettools.netconfig._run_cmd", side_effect=fake_run):
             ok, msg = netconfig.set_static(
                 "Ethernet", "192.168.1.50", "/24", gateway="", dns1="1.1.1.1", index=12
             )
@@ -149,7 +149,7 @@ class TestSetStaticAndCimDhcp(unittest.TestCase):
 
     def test_restart_as_admin_from_dunder_main_without_run_py_uses_bootstrap(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            fake_pkg = Path(tmp) / "src" / "networkgui"
+            fake_pkg = Path(tmp) / "src" / "winnettools"
             fake_pkg.mkdir(parents=True)
             fake_mod = fake_pkg / "netconfig.py"
             fake_main = fake_pkg / "__main__.py"
@@ -162,7 +162,7 @@ class TestSetStaticAndCimDhcp(unittest.TestCase):
                 module_file=str(fake_mod),
             )
             self.assertIn("-c", params)
-            self.assertIn("runpy.run_module('networkgui'", params)
+            self.assertIn("runpy.run_module('winnettools'", params)
 
 
 class TestProfilesAtomicAndBackup(unittest.TestCase):

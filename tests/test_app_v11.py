@@ -9,20 +9,20 @@ import unittest
 from unittest import mock
 
 import _bootstrap  # noqa: F401
-from networkgui import demo as demo_mod
-from networkgui import troubleshoot as ts
-from networkgui.app import NetworkGUIApp
+from winnettools import demo as demo_mod
+from winnettools import troubleshoot as ts
+from winnettools.app import WinNetToolsApp
 from test_app_async import _FakePage
 
 
 class TestNewPagesDemo(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
-        self.env = mock.patch.dict(os.environ, {"NETWORKGUI_DEMO": "1", "NETWORKGUI_DEMO_FAST": "1"})
+        self.env = mock.patch.dict(os.environ, {"WINNETTOOLS_DEMO": "1", "WINNETTOOLS_DEMO_FAST": "1"})
         self.env.start()
         demo_mod._DEMO_STATE["dns_override"].clear()
         demo_mod._DEMO_STATE["dns_backup"] = None
         self.page = _FakePage()
-        self.app = NetworkGUIApp(self.page)  # type: ignore[arg-type]
+        self.app = WinNetToolsApp(self.page)  # type: ignore[arg-type]
         await self.app.refresh_interfaces(prefill_form=False)
         await self.app.refresh_routes(silent=True)
 

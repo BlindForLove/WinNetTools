@@ -9,7 +9,7 @@ import unittest
 from unittest import mock
 
 import _bootstrap  # noqa: F401
-from networkgui import speedtest as st
+from winnettools import speedtest as st
 
 
 class TestSpeedtestMath(unittest.TestCase):
@@ -99,7 +99,7 @@ class TestSpeedtestHistory(unittest.TestCase):
         self.assertEqual(hist[0]["up_mbps"], 50.12)
         self.assertEqual(hist[0]["ping_ms"], 9.9)
         # Archivo válido y sin temporales sueltos
-        folder = os.path.join(self.tmp.name, "NetworkGUI")
+        folder = os.path.join(self.tmp.name, "WinNetTools")
         self.assertEqual(sorted(os.listdir(folder)), ["speedtest_history.json"])
         with open(os.path.join(folder, "speedtest_history.json"), encoding="utf-8") as fh:
             self.assertIn("results", json.load(fh))

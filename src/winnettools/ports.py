@@ -13,8 +13,8 @@ from typing import Any, Optional
 
 import psutil
 
-from networkgui.netconfig import is_admin
-from networkgui.syspaths import powershell_exe, safe_subprocess_cwd
+from winnettools.netconfig import is_admin
+from winnettools.syspaths import powershell_exe, safe_subprocess_cwd
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -805,7 +805,7 @@ def kill_process(
 
     own_pids = get_own_protected_pids()
     if target_pid in own_pids:
-        return False, "No se permite terminar procesos de la propia aplicación NetworkGUI."
+        return False, "No se permite terminar procesos de la propia aplicación WinNetTools."
 
     if is_protected_process_name(clean_expected):
         return (
@@ -913,7 +913,7 @@ def kill_process(
         return (
             False,
             f"Permiso denegado al terminar {proc_name} (PID {target_pid}). "
-            "Ejecuta NetworkGUI como administrador para terminar procesos de otros usuarios o servicios.",
+            "Ejecuta WinNetTools como administrador para terminar procesos de otros usuarios o servicios.",
         )
     except Exception as exc:
         return False, f"Error al terminar {proc_name} (PID {target_pid}): {exc}"

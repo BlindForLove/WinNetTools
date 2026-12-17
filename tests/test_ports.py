@@ -11,7 +11,7 @@ from unittest import mock
 import psutil
 
 import _bootstrap  # noqa: F401
-from networkgui import ports
+from winnettools import ports
 
 
 class TestKillProcessProtection(unittest.TestCase):
@@ -91,7 +91,7 @@ class TestKillProcessProtection(unittest.TestCase):
             self.assertIsNone(proc.poll())
 
             # Simular proceso externo (solo protegemos os.getpid())
-            with mock.patch("networkgui.ports.get_own_protected_pids", return_value={os.getpid()}):
+            with mock.patch("winnettools.ports.get_own_protected_pids", return_value={os.getpid()}):
                 # 1. Nombre distinto -> debe rechazarse y seguir vivo
                 ok_bad_name, msg_bad_name = ports.kill_process(proc.pid, "notepad.exe", real_ct)
                 self.assertFalse(ok_bad_name)

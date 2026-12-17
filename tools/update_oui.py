@@ -1,4 +1,4 @@
-"""Regenera src/networkgui/data/oui.tsv.gz a partir del registro oficial MA-L del IEEE.
+"""Regenera src/winnettools/data/oui.tsv.gz a partir del registro oficial MA-L del IEEE.
 
 Uso:
     .\\.venv\\Scripts\\python.exe tools\\update_oui.py [ruta_csv_local]
@@ -21,7 +21,7 @@ import urllib.request
 
 OUI_URL = "https://standards-oui.ieee.org/oui/oui.csv"
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-OUT_PATH = os.path.join(REPO_ROOT, "src", "networkgui", "data", "oui.tsv.gz")
+OUT_PATH = os.path.join(REPO_ROOT, "src", "winnettools", "data", "oui.tsv.gz")
 
 # Sufijos societarios que no aportan nada en una lista de dispositivos
 _SUFFIX_RE = re.compile(
@@ -135,7 +135,7 @@ def build_table(csv_text: str) -> dict[str, str]:
 
 def download_csv() -> str:
     """Descarga el CSV verificando TLS; si el almacén de Windows no tiene la raíz, usa certifi."""
-    req = urllib.request.Request(OUI_URL, headers={"User-Agent": "NetworkGUI-oui-updater"})
+    req = urllib.request.Request(OUI_URL, headers={"User-Agent": "WinNetTools-oui-updater"})
     contexts = [ssl.create_default_context()]
     try:
         import certifi  # type: ignore[import-not-found]

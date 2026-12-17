@@ -23,7 +23,7 @@ from ctypes import wintypes
 from dataclasses import dataclass
 from typing import Any, Iterator, Optional
 
-from networkgui.syspaths import netsh_exe, safe_subprocess_cwd, system32_path
+from winnettools.syspaths import netsh_exe, safe_subprocess_cwd, system32_path
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -1588,7 +1588,7 @@ def least_congested_24ghz(networks: list[NearbyNetwork]) -> Optional[int]:
 
 
 def _setup_scan_functions(dll: ctypes.WinDLL) -> None:
-    if getattr(dll, "_networkgui_scan_ready", False):
+    if getattr(dll, "_winnettools_scan_ready", False):
         return
     dll.WlanScan.argtypes = [
         wintypes.HANDLE,
@@ -1616,7 +1616,7 @@ def _setup_scan_functions(dll: ctypes.WinDLL) -> None:
         ctypes.POINTER(ctypes.c_void_p),
     ]
     dll.WlanGetAvailableNetworkList.restype = wintypes.DWORD
-    dll._networkgui_scan_ready = True
+    dll._winnettools_scan_ready = True
 
 
 def map_scan_error(code: int) -> str:

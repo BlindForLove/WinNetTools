@@ -11,8 +11,8 @@ import sys
 from dataclasses import dataclass
 from typing import Optional
 
-from networkgui.syspaths import netsh_exe, powershell_exe, safe_subprocess_cwd
-from networkgui.wifi import decode_console_bytes
+from winnettools.syspaths import netsh_exe, powershell_exe, safe_subprocess_cwd
+from winnettools.wifi import decode_console_bytes
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -96,7 +96,7 @@ def _build_restart_as_admin_launch(
             bootstrap = (
                 f"import sys, runpy; "
                 f"sys.path.insert(0, {src_dir!r}); "
-                f"runpy.run_module('networkgui', run_name='__main__')"
+                f"runpy.run_module('winnettools', run_name='__main__')"
             )
             params = subprocess.list2cmdline(["-c", bootstrap, *extra_args])
             working_dir = repo_root if os.path.isdir(repo_root) else src_dir

@@ -7,8 +7,8 @@ import struct
 import unittest
 
 import _bootstrap  # noqa: F401
-from networkgui import wifi
-from networkgui.wifi import (
+from winnettools import wifi
+from winnettools.wifi import (
     WLAN_AVAILABLE_NETWORK,
     WLAN_BSS_ENTRY,
     AvailableNetwork,

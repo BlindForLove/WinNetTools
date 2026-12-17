@@ -11,8 +11,8 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Callable, Iterable, Optional
 
-from networkgui.syspaths import ping_exe, safe_subprocess_cwd, tracert_exe
-from networkgui.wifi import decode_console_bytes
+from winnettools.syspaths import ping_exe, safe_subprocess_cwd, tracert_exe
+from winnettools.wifi import decode_console_bytes
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 

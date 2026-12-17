@@ -28,8 +28,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from networkgui.syspaths import netsh_exe, powershell_exe, safe_subprocess_cwd, system32_path
-from networkgui.wifi import decode_console_bytes
+from winnettools.syspaths import netsh_exe, powershell_exe, safe_subprocess_cwd, system32_path
+from winnettools.wifi import decode_console_bytes
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -894,7 +894,7 @@ def compute_verdict(results: dict[str, CheckResult], ctx: DiagnosisContext) -> V
 def get_dns_backup_path() -> Path:
     appdata = os.environ.get("APPDATA")
     base = Path(appdata) if appdata else (Path.home() / "AppData" / "Roaming")
-    return base / "NetworkGUI" / "dns_backup.json"
+    return base / "WinNetTools" / "dns_backup.json"
 
 
 @dataclass

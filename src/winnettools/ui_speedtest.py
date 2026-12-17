@@ -11,7 +11,7 @@ from typing import Any, Optional
 import flet as ft
 import flet.canvas as cv
 
-from networkgui.speedtest import (
+from winnettools.speedtest import (
     PHASE_DONE,
     PHASE_DOWNLOAD,
     PHASE_LABELS,
@@ -20,7 +20,7 @@ from networkgui.speedtest import (
     SpeedtestProgress,
     SpeedtestResult,
 )
-from networkgui.ui_common import MONO_FONT, _badge_pill, _outlined_card, _stat_tile
+from winnettools.ui_common import MONO_FONT, _badge_pill, _outlined_card, _stat_tile
 
 DOWN_COLOR = "#1A73E8"
 UP_COLOR = "#9C27B0"
@@ -63,7 +63,7 @@ def _nice_ceiling(val: float) -> float:
 
 
 class SpeedtestViewMixin:
-    """Mezcla para NetworkGUIApp: estado, vista y tareas de la prueba de velocidad."""
+    """Mezcla para WinNetToolsApp: estado, vista y tareas de la prueba de velocidad."""
 
     def _init_speed_state(self) -> None:
         self._speed_running: bool = False
@@ -429,7 +429,7 @@ class SpeedtestViewMixin:
             self._speed_hist_bars.visible = False
             self._speed_hist_table_host.content = ft.Text(
                 "Todavía no hay pruebas guardadas. Los resultados se guardan en "
-                "%APPDATA%\\NetworkGUI\\speedtest_history.json.",
+                "%APPDATA%\\WinNetTools\\speedtest_history.json.",
                 size=12,
                 color=ft.Colors.ON_SURFACE_VARIANT,
             )

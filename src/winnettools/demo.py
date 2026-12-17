@@ -10,14 +10,14 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Optional
 
-from networkgui.diag import (
+from winnettools.diag import (
     PingStats,
     ping_stream as real_ping_stream,
     tracert_stream as real_tracert_stream,
     validate_source_ip,
     validate_target,
 )
-from networkgui.netconfig import (
+from winnettools.netconfig import (
     is_admin as real_is_admin,
     release_dhcp as real_release_dhcp,
     renew_dhcp as real_renew_dhcp,
@@ -26,8 +26,8 @@ from networkgui.netconfig import (
     set_static as real_set_static,
     validate_static_config,
 )
-from networkgui.netinfo import NetInterface, list_interfaces as real_list_interfaces
-from networkgui.ports import (
+from winnettools.netinfo import NetInterface, list_interfaces as real_list_interfaces
+from winnettools.ports import (
     PortEntry,
     check_process_protection,
     classify_scope,
@@ -35,26 +35,26 @@ from networkgui.ports import (
     list_established_connections as real_list_established_connections,
     list_listening_ports as real_list_listening_ports,
 )
-from networkgui.profiles import (
+from winnettools.profiles import (
     NetworkProfile,
     delete_profile as real_delete_ip_profile,
     load_profiles as real_load_ip_profiles,
     save_profile as real_save_ip_profile,
 )
-from networkgui.routes import (
+from winnettools.routes import (
     Route,
     add_route as real_add_route,
     delete_route as real_delete_route,
     list_routes as real_list_routes,
     validate_route_input,
 )
-from networkgui import lanscan as _lanscan
-from networkgui import speedtest as _speedtest
-from networkgui import troubleshoot as _troubleshoot
-from networkgui.lanscan import LanDevice, LanScanResult
-from networkgui.speedtest import SpeedtestProgress, SpeedtestResult
-from networkgui.troubleshoot import DnsBackup, DnsQueryResult, Probes, WebProbeResult
-from networkgui.wifi import (
+from winnettools import lanscan as _lanscan
+from winnettools import speedtest as _speedtest
+from winnettools import troubleshoot as _troubleshoot
+from winnettools.lanscan import LanDevice, LanScanResult
+from winnettools.speedtest import SpeedtestProgress, SpeedtestResult
+from winnettools.troubleshoot import DnsBackup, DnsQueryResult, Probes, WebProbeResult
+from winnettools.wifi import (
     NearbyNetwork,
     WifiScanResult,
     WifiProfileDetails,
@@ -68,8 +68,8 @@ from networkgui.wifi import (
 
 
 def is_demo_mode() -> bool:
-    """Devuelve True si NETWORKGUI_DEMO está activado en el entorno."""
-    val = os.environ.get("NETWORKGUI_DEMO", "").strip().lower()
+    """Devuelve True si WINNETTOOLS_DEMO está activado en el entorno."""
+    val = os.environ.get("WINNETTOOLS_DEMO", "").strip().lower()
     return val in ("1", "true", "yes", "on")
 
 
@@ -634,7 +634,7 @@ def _demo_ping_stream(
 
     ev = stop_event or threading.Event()
     is_local = clean_target.startswith(("192.168.", "10.", "172.16.", "172.24."))
-    rng = random.Random(42 if os.environ.get("NETWORKGUI_DEMO_PING") else None)
+    rng = random.Random(42 if os.environ.get("WINNETTOOLS_DEMO_PING") else None)
 
     header = f"Haciendo ping a {clean_target} desde {clean_src} con {int(size)} bytes de datos (demo):"
     if callback_line is not None:
@@ -648,7 +648,7 @@ def _demo_ping_stream(
         else [12.4, 14.1, 13.0, 16.8, 12.9, 11.7, 15.3, 13.6, 18.2, 12.8, 13.4, 12.1]
     )
     ttl = 64 if is_local else 56
-    step_delay = 0.06 if os.environ.get("NETWORKGUI_DEMO_PING") else 0.25
+    step_delay = 0.06 if os.environ.get("WINNETTOOLS_DEMO_PING") else 0.25
 
     idx = 0
     total = None if continuous else int(count)
@@ -723,7 +723,7 @@ def _demo_tracert_stream(
 # v1.1.0: velocidad, Wi-Fi cercanas, asistente y dispositivos (todo simulado)
 # ----------------------------------------------------------------------
 def _demo_fast() -> bool:
-    return bool(os.environ.get("NETWORKGUI_DEMO_FAST"))
+    return bool(os.environ.get("WINNETTOOLS_DEMO_FAST"))
 
 
 def _demo_run_speedtest(
@@ -866,7 +866,7 @@ def _demo_scan_nearby_wifi(
     wait_seconds: float = 3.5,
     stop_event: Optional[threading.Event] = None,
 ) -> WifiScanResult:
-    from networkgui.wifi import freq_to_channel_band, rssi_to_quality, security_label
+    from winnettools.wifi import freq_to_channel_band, rssi_to_quality, security_label
 
     ev = stop_event or threading.Event()
     ev.wait(0.3 if _demo_fast() else 1.2)
@@ -1118,6 +1118,6 @@ _DEMO_PROVIDER = DataProvider(
 
 
 def get_data_provider(demo: Optional[bool] = None) -> DataProvider:
-    """Devuelve el proveedor real o el de demostración según NETWORKGUI_DEMO."""
+    """Devuelve el proveedor real o el de demostración según WINNETTOOLS_DEMO."""
     use_demo = is_demo_mode() if demo is None else bool(demo)
     return _DEMO_PROVIDER if use_demo else _REAL_PROVIDER

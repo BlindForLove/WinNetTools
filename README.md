@@ -1,10 +1,12 @@
 <div align="center">
 
-<img src="assets/icon.png" width="96" height="96" alt="Icono de NetworkGUI">
+<img src="assets/icon.png" width="96" height="96" alt="Icono de WinNetTools">
 
-# NetworkGUI
+# WinNetTools
 
 **Panel moderno de control y diagnóstico de red para Windows 10/11 construido con Material Design 3.**
+
+<sub>Antes se llamaba <b>NetworkGUI</b>.</sub>
 
 [![Windows 10/11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?style=flat-square&logo=windows&logoColor=white)](#descargar-y-usar-sin-instalar-ni-compilar)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)](#ejecutar-desde-el-código)
@@ -13,13 +15,13 @@
 
 <br>
 
-<a href="https://github.com/BlindForLove/NetworkGUI/releases/latest/download/NetworkGUI.exe"><img src="https://img.shields.io/badge/Descargar-NetworkGUI.exe-1A73E8?style=for-the-badge&logo=windows&logoColor=white" alt="Descargar NetworkGUI.exe"></a>
+<a href="https://github.com/BlindForLove/WinNetTools/releases/latest/download/WinNetTools.exe"><img src="https://img.shields.io/badge/Descargar-WinNetTools.exe-1A73E8?style=for-the-badge&logo=windows&logoColor=white" alt="Descargar WinNetTools.exe"></a>
 
 <sub>Portable · sin instalación · Windows 10/11 · <a href="#aviso-windows">¿Aviso de Windows al abrirlo?</a></sub>
 
 <br><br>
 
-<img src="docs/screenshots/interfaces.png" alt="Panel principal de NetworkGUI — Interfaces de red" width="100%">
+<img src="docs/screenshots/interfaces.png" alt="Panel principal de WinNetTools — Interfaces de red" width="100%">
 
 </div>
 
@@ -27,9 +29,9 @@
 
 ## Descargar y usar (sin instalar ni compilar)
 
-NetworkGUI es **portable**: un único `.exe` que funciona sin instalar nada (ni Python ni dependencias).
+WinNetTools es **portable**: un único `.exe` que funciona sin instalar nada (ni Python ni dependencias).
 
-1. Descarga **[NetworkGUI.exe](https://github.com/BlindForLove/NetworkGUI/releases/latest/download/NetworkGUI.exe)** (o desde la página de [Releases](https://github.com/BlindForLove/NetworkGUI/releases/latest)).
+1. Descarga **[WinNetTools.exe](https://github.com/BlindForLove/WinNetTools/releases/latest/download/WinNetTools.exe)** (o desde la página de [Releases](https://github.com/BlindForLove/WinNetTools/releases/latest)).
 2. Haz doble clic. Si aparece *"Windows protegió su PC"*, pulsa **Más información → Ejecutar de todas formas** ([¿por qué?](#aviso-windows)).
 3. Acepta el aviso de **permisos de administrador**: Windows los exige para cambiar IP/DNS, renovar o liberar DHCP, añadir o borrar rutas, ver contraseñas Wi-Fi guardadas, terminar procesos y aplicar los arreglos del asistente. Sin ellos la app funciona en modo solo lectura.
 
@@ -39,7 +41,7 @@ Puedes guardarlo donde quieras (escritorio, USB…) y usarlo en cualquier PC con
 
 ### ⚠️ "Windows protegió su PC": es normal y esperado
 
-NetworkGUI **no está firmado digitalmente**. Un certificado de firma de código cuesta cientos de euros al año y, aun así, Windows no lo da por bueno hasta que muchas personas han descargado el programa. Por eso, la **primera vez** que lo abras verás dos avisos:
+WinNetTools **no está firmado digitalmente**. Un certificado de firma de código cuesta cientos de euros al año y, aun así, Windows no lo da por bueno hasta que muchas personas han descargado el programa. Por eso, la **primera vez** que lo abras verás dos avisos:
 
 | Aviso | Qué significa | Qué hacer |
 |---|---|---|
@@ -51,13 +53,13 @@ Las **actualizaciones automáticas** que hace la propia app no vuelven a mostrar
 #### ¿Cómo sé que el archivo es el original?
 
 - Todo el código es **abierto** y está en este repositorio: puedes revisarlo o compilarlo tú mismo (ver *Compilar el `.exe`*).
-- Cada release incluye `NetworkGUI.exe.sha256` con la huella del ejecutable. Compruébala en PowerShell desde la carpeta donde lo descargaste:
+- Cada release incluye `WinNetTools.exe.sha256` con la huella del ejecutable. Compruébala en PowerShell desde la carpeta donde lo descargaste:
 
   ```powershell
-  (Get-FileHash .\NetworkGUI.exe -Algorithm SHA256).Hash
+  (Get-FileHash .\WinNetTools.exe -Algorithm SHA256).Hash
   ```
 
-  El resultado debe coincidir (sin importar mayúsculas) con el contenido de `NetworkGUI.exe.sha256` de la misma release.
+  El resultado debe coincidir (sin importar mayúsculas) con el contenido de `WinNetTools.exe.sha256` de la misma release.
 - Si tu antivirus lo marca como sospechoso, suele ser un **falso positivo** habitual en programas de Python empaquetados con PyInstaller. Puedes analizarlo en [VirusTotal](https://www.virustotal.com/) o [enviarlo a Microsoft](https://www.microsoft.com/wdsi/filesubmission) como falso positivo.
 
 > Las secciones siguientes (*Ejecutar desde el código*, *Compilar el `.exe`*) son solo para quien quiera modificar el proyecto.
@@ -105,7 +107,7 @@ Al final propone arreglos concretos: cambiar el DNS de esa interfaz al proveedor
 
 ### Prueba de velocidad y Dispositivos en mi red
 
-- **Velocidad**: mide bajada, subida, ping y jitter contra los servidores de Cloudflare desde la interfaz que elijas (o la ruta del sistema), para comparar por ejemplo el cable con la Wi-Fi. Muestra la velocidad en directo, descarta el arranque lento de TCP y guarda un historial en `%APPDATA%\NetworkGUI\speedtest_history.json`. Cada prueba consume entre 100 y 300 MB aproximadamente, según tu conexión.
+- **Velocidad**: mide bajada, subida, ping y jitter contra los servidores de Cloudflare desde la interfaz que elijas (o la ruta del sistema), para comparar por ejemplo el cable con la Wi-Fi. Muestra la velocidad en directo, descarta el arranque lento de TCP y guarda un historial en `%APPDATA%\WinNetTools\speedtest_history.json`. Cada prueba consume entre 100 y 300 MB aproximadamente, según tu conexión.
 - **Dispositivos**: busca los equipos conectados a la red local de una interfaz (ping en paralelo más la tabla ARP, para encontrar también los que no responden al ping) y muestra IP, nombre, fabricante, MAC y latencia. Marca el router, tu propio PC y los móviles que usan **MAC aleatoria**. Desde cada fila puedes copiar la IP o la MAC, o lanzar un ping en Diagnóstico.
 
 <table>
@@ -125,7 +127,7 @@ Al final propone arreglos concretos: cambiar el DNS de esa interfaz al proveedor
 
 - **Wi-Fi** *(visible automáticamente si el equipo dispone de adaptador inalámbrico)*: gestionado mediante la **Native Wifi API (`wlanapi.dll`)**, con buscador en tiempo real, indicador de red **Conectada**, perfiles de **Directiva de Grupo** en modo solo lectura, tipo de autenticación/cifrado, visualización bajo demanda y copia de la contraseña guardada, conexión rápida y eliminación con confirmación.
 - **Wi-Fi cercanas**: en la pestaña *Cercanas* de la misma página aparecen las redes que hay a tu alrededor (también las ocultas), con señal en dBm y %, canal, banda (2.4, 5 o 6 GHz), seguridad y BSSID. Una gráfica muestra cuántas redes hay en cada canal y te sugiere el canal menos saturado de 2.4 GHz (teniendo en cuenta que los canales vecinos se solapan). Con **Auto** activado, vuelve a escanear cada 10 segundos mientras la tienes abierta.
-- **Perfiles IP**: guarda, carga en el formulario o aplica con un clic configuraciones IPv4 frecuentes almacenadas en `%APPDATA%\NetworkGUI\profiles.json`.
+- **Perfiles IP**: guarda, carga en el formulario o aplica con un clic configuraciones IPv4 frecuentes almacenadas en `%APPDATA%\WinNetTools\profiles.json`.
 
 <table>
   <tr>
@@ -178,15 +180,17 @@ Al final propone arreglos concretos: cambiar el DNS de esa interfaz al proveedor
 
 ## Actualizaciones automáticas
 
-Desde la **v1.0.1**, NetworkGUI comprueba al iniciarse si hay una versión nueva en GitHub Releases. Si la hay, muestra un aviso con el botón **Actualizar ahora**, que:
+Desde la **v1.0.1**, WinNetTools comprueba al iniciarse si hay una versión nueva en GitHub Releases. Si la hay, muestra un aviso con el botón **Actualizar ahora**, que:
 
-1. Descarga el nuevo `NetworkGUI.exe` (solo por HTTPS desde GitHub).
-2. Verifica su huella **SHA-256** con el archivo `NetworkGUI.exe.sha256` publicado en la misma release.
+1. Descarga el nuevo `WinNetTools.exe` (solo por HTTPS desde GitHub).
+2. Verifica su huella **SHA-256** con el archivo `WinNetTools.exe.sha256` publicado en la misma release.
 3. Sustituye el ejecutable y reinicia la aplicación. Si algo falla, se mantiene la versión actual.
 
 La comprobación solo pide a GitHub el número de la última versión y no envía ningún dato de tu equipo. Puedes desactivarla en el botón **ⓘ** (*Acerca de*) → *Buscar actualizaciones al iniciar*, y buscar manualmente desde el mismo diálogo.
 
 > Quien tenga la **v1.0.0** debe descargar la nueva versión manualmente una vez, porque esa versión no incluía el actualizador.
+>
+> **Cambio de nombre:** hasta la v1.0.1 el proyecto se llamaba *NetworkGUI*. Si tienes esa versión, la actualización automática funciona igual (cada release incluye también una copia llamada `NetworkGUI.exe`), y la primera vez que abras la nueva versión se copian tus perfiles, ajustes e historial de `%APPDATA%\NetworkGUI` a `%APPDATA%\WinNetTools`.
 
 ---
 
@@ -196,8 +200,8 @@ Requisitos: **Windows 10/11** y **Python 3.10+**.
 
 ```powershell
 # 1. Clonar el repositorio
-git clone https://github.com/BlindForLove/NetworkGUI.git
-cd NetworkGUI
+git clone https://github.com/BlindForLove/WinNetTools.git
+cd WinNetTools
 
 # 2. Crear entorno virtual e instalar dependencias
 python -m venv .venv
@@ -211,14 +215,14 @@ También puede lanzarse como módulo indicando `src` en `PYTHONPATH`:
 
 ```powershell
 $env:PYTHONPATH = "src"
-.\.venv\Scripts\python.exe -m networkgui
+.\.venv\Scripts\python.exe -m winnettools
 ```
 
 ---
 
 ## Compilar el `.exe`
 
-El repositorio incluye un script de PowerShell que prepara `.venv`, instala las dependencias y genera un ejecutable de un solo archivo (`dist\NetworkGUI.exe`) con `flet pack` (`--uac-admin`, sin ventana de consola y con el cliente de escritorio incluido para funcionar **100 % sin conexión**):
+El repositorio incluye un script de PowerShell que prepara `.venv`, instala las dependencias y genera un ejecutable de un solo archivo (`dist\WinNetTools.exe`) con `flet pack` (`--uac-admin`, sin ventana de consola y con el cliente de escritorio incluido para funcionar **100 % sin conexión**):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\build.ps1
@@ -235,39 +239,39 @@ Para regenerar `assets\icon.png` y `assets\icon.ico` a partir de `assets\icon.sv
 
 ## Modo demo
 
-Puedes probar toda la interfaz sin tocar la configuración de red del equipo ni exponer datos reales activando la variable de entorno `NETWORKGUI_DEMO=1`:
+Puedes probar toda la interfaz sin tocar la configuración de red del equipo ni exponer datos reales activando la variable de entorno `WINNETTOOLS_DEMO=1`:
 
 ```powershell
-$env:NETWORKGUI_DEMO = "1"
+$env:WINNETTOOLS_DEMO = "1"
 .\.venv\Scripts\python.exe run.py
 ```
 
 En modo demo se cargan adaptadores ficticios (Ethernet estática, Wi-Fi DHCP y adaptador virtual WSL), perfiles Wi-Fi con claves de prueba, redes Wi-Fi cercanas, tabla de rutas, puertos de desarrollo, una docena de dispositivos de red inventados y simulaciones de `ping`/`tracert`, de la prueba de velocidad y del asistente (en la Wi-Fi demo el DNS del router no responde, para ver el arreglo propuesto). Todas las acciones de escritura se simulan sin aplicar cambios en Windows y no se genera tráfico de red.
 
-Para abrir directamente una página (útil para capturas) se puede añadir `NETWORKGUI_DEMO_PAGE` con uno de estos valores: `interfaces`, `wifi`, `wifi-cercanas`, `perfiles`, `rutas`, `puertos`, `diagnostico`, `asistente`, `velocidad` o `dispositivos`. En las tres últimas la prueba, el diagnóstico o el escaneo arrancan solos.
+Para abrir directamente una página (útil para capturas) se puede añadir `WINNETTOOLS_DEMO_PAGE` con uno de estos valores: `interfaces`, `wifi`, `wifi-cercanas`, `perfiles`, `rutas`, `puertos`, `diagnostico`, `asistente`, `velocidad` o `dispositivos`. En las tres últimas la prueba, el diagnóstico o el escaneo arrancan solos.
 
 ---
 
 ## Estructura del proyecto
 
 ```text
-networkgui/
+winnettools/
 ├── assets/
 │   ├── icon.svg             # Diseño vectorial del icono de la aplicación
 │   ├── icon.png             # Icono rasterizado (512×512)
 │   └── icon.ico             # Icono Windows multitamaño (16..256 px)
 ├── docs/
 │   └── screenshots/         # Capturas de la aplicación (modo demo)
-├── src/networkgui/
+├── src/winnettools/
 │   ├── __init__.py
 │   ├── __main__.py
 │   ├── app.py               # Interfaz Material Design 3 con Flet
-│   ├── demo.py              # Proveedor de datos ficticios para NETWORKGUI_DEMO=1
+│   ├── demo.py              # Proveedor de datos ficticios para WINNETTOOLS_DEMO=1
 │   ├── syspaths.py          # Resolución absoluta de ejecutables del sistema bajo System32
 │   ├── updater.py           # Búsqueda, descarga verificada (SHA-256) e instalación de actualizaciones
 │   ├── netinfo.py           # Lectura de adaptadores mediante PowerShell + psutil
 │   ├── netconfig.py         # Validación IPv4 y aplicación con netsh y PowerShell/CIM
-│   ├── profiles.py          # Perfiles IP guardados atómicamente en %APPDATA%\NetworkGUI\profiles.json
+│   ├── profiles.py          # Perfiles IP guardados atómicamente en %APPDATA%\WinNetTools\profiles.json
 │   ├── routes.py            # Tabla de rutas IPv4 (Get-NetRoute / netsh)
 │   ├── ports.py             # Puertos en escucha, conexiones TCP activas y cierre protegido de procesos
 │   ├── diag.py              # Diagnóstico ping por interfaz (-S) y tracert en streaming
@@ -287,7 +291,7 @@ networkgui/
 │   ├── make_icon.py         # Generador reproducible de icon.png e icon.ico
 │   └── update_oui.py        # Regenera data/oui.tsv.gz desde el CSV oficial del IEEE
 ├── run.py                   # Punto de entrada
-├── build.ps1                # Script de compilación a dist\NetworkGUI.exe
+├── build.ps1                # Script de compilación a dist\WinNetTools.exe
 ├── requirements.txt         # Dependencias de ejecución y empaquetado
 ├── requirements-dev.txt     # Dependencias de desarrollo (regeneración de iconos)
 ├── LICENSE                  # Licencia MIT
@@ -298,12 +302,12 @@ networkgui/
 
 ## Seguridad y privacidad
 
-- **Local y sin telemetría**: NetworkGUI se ejecuta íntegramente en tu equipo y no envía datos a ningún sitio. Las únicas conexiones externas son las que inicias tú y la **búsqueda de actualizaciones**, que solo consulta la última versión publicada en GitHub (se puede desactivar). Las que inicias tú son:
+- **Local y sin telemetría**: WinNetTools se ejecuta íntegramente en tu equipo y no envía datos a ningún sitio. Las únicas conexiones externas son las que inicias tú y la **búsqueda de actualizaciones**, que solo consulta la última versión publicada en GitHub (se puede desactivar). Las que inicias tú son:
   - `ping`, `tracert` y abrir enlaces en el navegador.
   - La **prueba de velocidad**, que se conecta a `speed.cloudflare.com` y descarga y sube datos de relleno (unos 100–300 MB por prueba; tenlo en cuenta con tarifas de datos limitadas). Cloudflare ve tu IP pública como en cualquier web.
   - El **asistente**, que hace ping a tu router, a `1.1.1.1` y `8.8.8.8`, consultas DNS a tus servidores y a Cloudflare, Google y Quad9, y una petición a `www.msftconnecttest.com` (la misma prueba que usa Windows para saber si hay Internet).
 - **Escaneo de red solo local**: *Dispositivos* solo explora la subred de la interfaz elegida (como mucho una /22, 1022 direcciones; si es mayor, propone la /24 de tu IP). Nunca sale de tu red local y no abre conexiones a los equipos que encuentra, solo hace ping, lee la tabla ARP de Windows y pide su nombre al DNS.
-- **Arreglos con confirmación**: el asistente nunca cambia nada por su cuenta. Cada arreglo se aplica solo a la interfaz analizada (por su índice), pide confirmación y permisos de administrador, y el cambio de DNS guarda la configuración anterior en `%APPDATA%\NetworkGUI\dns_backup.json` para poder deshacerlo.
+- **Arreglos con confirmación**: el asistente nunca cambia nada por su cuenta. Cada arreglo se aplica solo a la interfaz analizada (por su índice), pide confirmación y permisos de administrador, y el cambio de DNS guarda la configuración anterior en `%APPDATA%\WinNetTools\dns_backup.json` para poder deshacerlo.
 - **Claves Wi-Fi bajo demanda**: las contraseñas Wi-Fi nunca se almacenan ni se envían fuera de la aplicación; la carga de metadatos de la lista nunca solicita claves, y la contraseña en texto claro solo se consulta al sistema Windows (`wlanapi.dll` con `WLAN_PROFILE_GET_PLAINTEXT_KEY`) cuando seleccionas un perfil concreto con permisos de administrador, permaneciendo oculta hasta que decides revelarla o copiarla.
 - **Sin inyección de shell ni binary planting**: todos los comandos de sistema (`powershell.exe`, `netsh.exe`, `ping.exe`, `tracert.exe`) y las DLL (`wlanapi.dll`, `iphlpapi.dll`) se cargan con rutas absolutas bajo `%SystemRoot%\System32`, directorio de trabajo seguro (`System32`), listas de argumentos (`shell=False`) y validación previa de entradas.
 - **Protección contra errores**: las operaciones destructivas (liberar IP, eliminar rutas críticas como la ruta por defecto, loopback o locales/en enlace, olvidar redes Wi-Fi o finalizar procesos) solicitan confirmación previa. El cierre de procesos bloquea en backend e interfaz PIDs ≤ 4, procesos críticos de Windows (`lsass.exe`, `services.exe`, `svchost.exe`, `csrss.exe`, `wininit.exe`, `winlogon.exe`, `smss.exe`, `dwm.exe`, etc.), cuentas `SYSTEM` / `LOCAL SERVICE` / `NETWORK SERVICE`, procesos protegidos al ejecutar elevado, la propia aplicación (y su proceso hijo/bootloader) y valida nombre y `create_time` justo antes de terminar frente a reutilización de PID.

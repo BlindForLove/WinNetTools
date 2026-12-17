@@ -10,9 +10,9 @@ import unittest
 from unittest import mock
 
 import _bootstrap  # noqa: F401
-from networkgui.app import NetworkGUIApp
-from networkgui.demo import get_data_provider
-from networkgui.wifi import WifiProfileDetails
+from winnettools.app import WinNetToolsApp
+from winnettools.demo import get_data_provider
+from winnettools.wifi import WifiProfileDetails
 
 
 class _FakeWindow:
@@ -63,10 +63,10 @@ class _FakePage:
 class TestAppAsyncBehavior(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.page = _FakePage()
-        with mock.patch.dict(os.environ, {"NETWORKGUI_DEMO": "1"}):
-            self.app = NetworkGUIApp(self.page)  # type: ignore[arg-type]
+        with mock.patch.dict(os.environ, {"WINNETTOOLS_DEMO": "1"}):
+            self.app = WinNetToolsApp(self.page)  # type: ignore[arg-type]
 
-    def _make_app(self) -> tuple[NetworkGUIApp, _FakePage]:
+    def _make_app(self) -> tuple[WinNetToolsApp, _FakePage]:
         return self.app, self.page
 
     async def test_refresh_cancel_resets_inflight_and_busy(self) -> None:

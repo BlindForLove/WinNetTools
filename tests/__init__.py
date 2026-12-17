@@ -1,4 +1,4 @@
-"""Paquete de pruebas unitarias para NetworkGUI."""
+"""Paquete de pruebas unitarias para WinNetTools."""
 
 from __future__ import annotations
 

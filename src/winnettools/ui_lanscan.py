@@ -10,14 +10,14 @@ from typing import Any, Optional
 
 import flet as ft
 
-from networkgui.lanscan import MIN_PREFIX, LanDevice, LanScanResult, plan_scan
-from networkgui.ui_common import MONO_FONT, _badge_pill, _empty_state, _outlined_card
+from winnettools.lanscan import MIN_PREFIX, LanDevice, LanScanResult, plan_scan
+from winnettools.ui_common import MONO_FONT, _badge_pill, _empty_state, _outlined_card
 
 _SORT_KEYS = ("ip", "name", "vendor", "mac", "latency")
 
 
 class LanScanViewMixin:
-    """Mezcla para NetworkGUIApp: descubrimiento de dispositivos en la LAN."""
+    """Mezcla para WinNetToolsApp: descubrimiento de dispositivos en la LAN."""
 
     def _init_lan_state(self) -> None:
         self._lan_running: bool = False

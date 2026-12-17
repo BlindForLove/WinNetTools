@@ -7,8 +7,8 @@ import unittest
 from unittest import mock
 
 import _bootstrap  # noqa: F401
-from networkgui import syspaths
-from networkgui.wifi import decode_console_bytes
+from winnettools import syspaths
+from winnettools.wifi import decode_console_bytes
 
 
 class TestSyspaths(unittest.TestCase):
@@ -55,14 +55,14 @@ class TestDecodeConsoleBytes(unittest.TestCase):
         # En cp850, b"\xc3\xa1" son dos caracteres válidos ('├' y 'í'), que en UTF-8 sería 'á'.
         # Si OEM se prueba primero, debe decodificarse como cp850 y NO como UTF-8.
         ambiguous = b"\xc3\xa1"
-        with mock.patch("networkgui.wifi._get_oem_encoding", return_value="cp850"):
+        with mock.patch("winnettools.wifi._get_oem_encoding", return_value="cp850"):
             decoded = decode_console_bytes(ambiguous)
         self.assertEqual(decoded, ambiguous.decode("cp850"))
         self.assertNotEqual(decoded, "á")
 
     def test_spanish_oem_ping_output(self) -> None:
         raw = "Estadísticas de ping: mínimo = 1ms, máximo = 3ms, tránsito".encode("cp850")
-        with mock.patch("networkgui.wifi._get_oem_encoding", return_value="cp850"):
+        with mock.patch("winnettools.wifi._get_oem_encoding", return_value="cp850"):
             decoded = decode_console_bytes(raw)
         self.assertIn("Estadísticas", decoded)
         self.assertIn("tránsito", decoded)
@@ -71,7 +71,7 @@ class TestDecodeConsoleBytes(unittest.TestCase):
         # cp1252 no define el byte 0x81, así que UTF-8 válido que contiene 0x81 cae a UTF-8
         utf8_bytes = "日本語".encode("utf-8")
         # Verificar que falla en cp1252 o usar ascii como OEM simulado para forzar fallback
-        with mock.patch("networkgui.wifi._get_oem_encoding", return_value="ascii"):
+        with mock.patch("winnettools.wifi._get_oem_encoding", return_value="ascii"):
             decoded = decode_console_bytes(utf8_bytes)
         self.assertEqual(decoded, "日本語")
 

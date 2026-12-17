@@ -10,8 +10,8 @@ from typing import Any, Optional
 
 import psutil
 
-from networkgui.syspaths import powershell_exe, safe_subprocess_cwd
-from networkgui.wifi import get_connected_ssids
+from winnettools.syspaths import powershell_exe, safe_subprocess_cwd
+from winnettools.wifi import get_connected_ssids
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 

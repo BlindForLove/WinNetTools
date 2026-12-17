@@ -10,7 +10,7 @@ import tempfile
 import unittest
 
 import _bootstrap  # noqa: F401
-from networkgui import lanscan as ls
+from winnettools import lanscan as ls
 
 
 class TestPlan(unittest.TestCase):

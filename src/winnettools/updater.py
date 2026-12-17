@@ -2,14 +2,14 @@
 
 Flujo:
 1. ``check_for_update()`` consulta la última release pública del repositorio.
-2. Si hay una versión más nueva con ``NetworkGUI.exe`` y ``NetworkGUI.exe.sha256``,
+2. Si hay una versión más nueva con ``WinNetTools.exe`` y ``WinNetTools.exe.sha256``,
    ``download_and_install()`` descarga el ejecutable junto al actual, verifica su
    SHA-256, renombra el .exe en ejecución a ``.old`` (Windows lo permite), coloca el
    nuevo en su lugar y lo lanza. Si algo falla, se restaura el ejecutable original.
 3. En el siguiente arranque ``cleanup_old_executable()`` borra el ``.old``.
 
 Solo se descarga por HTTPS desde dominios de GitHub. Los ajustes (activar o no la
-comprobación al iniciar) se guardan en ``%APPDATA%\\NetworkGUI\\settings.json``.
+comprobación al iniciar) se guardan en ``%APPDATA%\\WinNetTools\\settings.json``.
 """
 
 from __future__ import annotations
@@ -28,13 +28,17 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
-from networkgui import __app_name__, __version__
+from winnettools import __app_name__, __version__
 
-REPO = "BlindForLove/NetworkGUI"
+REPO = "BlindForLove/WinNetTools"
 LATEST_API_URL = f"https://api.github.com/repos/{REPO}/releases/latest"
 RELEASES_PAGE_URL = f"https://github.com/{REPO}/releases/latest"
-EXE_ASSET_NAME = "NetworkGUI.exe"
-SHA_ASSET_NAME = "NetworkGUI.exe.sha256"
+EXE_ASSET_NAME = "WinNetTools.exe"
+SHA_ASSET_NAME = "WinNetTools.exe.sha256"
+# Nombre anterior del proyecto (hasta v1.0.1). Las releases siguen publicando una
+# copia con este nombre para que las versiones antiguas puedan actualizarse.
+LEGACY_EXE_ASSET_NAME = "NetworkGUI.exe"
+LEGACY_SHA_ASSET_NAME = "NetworkGUI.exe.sha256"
 USER_AGENT = f"{__app_name__}-updater/{__version__}"
 
 _ALLOWED_HOSTS = (
@@ -63,7 +67,7 @@ class UpdateInfo:
 # ----------------------------------------------------------------------
 def _settings_path() -> Path:
     base = os.environ.get("APPDATA") or str(Path.home())
-    return Path(base) / "NetworkGUI" / "settings.json"
+    return Path(base) / "WinNetTools" / "settings.json"
 
 
 def load_settings() -> dict:
@@ -153,15 +157,22 @@ def parse_release(data: dict) -> Optional[UpdateInfo]:
     tag = str(data.get("tag_name") or "")
     if parse_version(tag) is None:
         return None
+    assets = {
+        str(a.get("name")): a for a in (data.get("assets") or []) if isinstance(a, dict)
+    }
     exe_url = sha_url = ""
     size = 0
-    for asset in data.get("assets") or []:
-        name = asset.get("name")
-        if name == EXE_ASSET_NAME:
-            exe_url = str(asset.get("browser_download_url") or "")
-            size = int(asset.get("size") or 0)
-        elif name == SHA_ASSET_NAME:
-            sha_url = str(asset.get("browser_download_url") or "")
+    for exe_name, sha_name in (
+        (EXE_ASSET_NAME, SHA_ASSET_NAME),
+        (LEGACY_EXE_ASSET_NAME, LEGACY_SHA_ASSET_NAME),
+    ):
+        exe_asset, sha_asset = assets.get(exe_name), assets.get(sha_name)
+        if exe_asset and sha_asset:
+            exe_url = str(exe_asset.get("browser_download_url") or "")
+            sha_url = str(sha_asset.get("browser_download_url") or "")
+            size = int(exe_asset.get("size") or 0)
+            if exe_url and sha_url:
+                break
     if not exe_url or not sha_url:
         return None
     version = tag.lstrip("vV")
@@ -189,7 +200,7 @@ def check_for_update(timeout: float = 6.0) -> Optional[UpdateInfo]:
 
 
 def parse_sha256_file(text: str) -> str:
-    """Acepta 'HASH', 'HASH  NetworkGUI.exe' o la salida de Get-FileHash."""
+    """Acepta 'HASH', 'HASH  WinNetTools.exe' o la salida de Get-FileHash."""
     m = re.search(r"\b([0-9a-fA-F]{64})\b", text or "")
     if not m:
         raise ValueError("El archivo de verificación SHA-256 no es válido.")
@@ -204,7 +215,7 @@ def current_executable() -> Path:
 
 
 def cleanup_old_executable() -> None:
-    """Borra restos de una actualización anterior (NetworkGUI.exe.old / .new)."""
+    """Borra restos de una actualización anterior (WinNetTools.exe.old / .new)."""
     if not is_frozen():
         return
     exe = current_executable()
@@ -227,7 +238,7 @@ def download_and_install(
     No lanza el nuevo ejecutable: eso lo hace ``launch_and_exit``.
     """
     if not is_frozen():
-        raise RuntimeError("La actualización automática solo funciona con NetworkGUI.exe.")
+        raise RuntimeError("La actualización automática solo funciona con WinNetTools.exe.")
 
     exe = current_executable()
     new_path = exe.with_name(exe.name + ".new")

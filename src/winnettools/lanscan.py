@@ -27,7 +27,7 @@ from ctypes import wintypes
 from dataclasses import dataclass, field
 from typing import Callable, Iterable, Optional
 
-from networkgui.syspaths import powershell_exe, safe_subprocess_cwd, system32_path
+from winnettools.syspaths import powershell_exe, safe_subprocess_cwd, system32_path
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -124,7 +124,7 @@ def _oui_path() -> str:
         return here
     meipass = getattr(sys, "_MEIPASS", None)
     if meipass:
-        alt = os.path.join(meipass, "networkgui", "data", "oui.tsv.gz")
+        alt = os.path.join(meipass, "winnettools", "data", "oui.tsv.gz")
         if os.path.isfile(alt):
             return alt
     return here
@@ -349,7 +349,7 @@ def icmp_ping(
     timeout_ms: int,
 ) -> Optional[float]:
     """Envía un eco ICMP. Devuelve el RTT en ms o None si no hay respuesta."""
-    payload = b"NetworkGUI-scan.."
+    payload = b"WinNetTools-scan.."
     req = ctypes.create_string_buffer(payload, len(payload))
     reply_size = ctypes.sizeof(ICMP_ECHO_REPLY) + len(payload) + 8 + 64
     reply = ctypes.create_string_buffer(reply_size)

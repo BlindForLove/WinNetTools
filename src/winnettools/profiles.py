@@ -1,4 +1,4 @@
-"""Gestión de perfiles predefinidos de configuración IP guardados en %APPDATA%\\NetworkGUI\\profiles.json."""
+"""Gestión de perfiles predefinidos de configuración IP guardados en %APPDATA%\\WinNetTools\\profiles.json."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ class NetworkProfile:
 def get_profiles_path() -> Path:
     appdata = os.environ.get("APPDATA")
     base = Path(appdata) if appdata else (Path.home() / "AppData" / "Roaming")
-    return base / "NetworkGUI" / "profiles.json"
+    return base / "WinNetTools" / "profiles.json"
 
 
 def _is_corrupt_profiles_file(path: Path) -> bool:

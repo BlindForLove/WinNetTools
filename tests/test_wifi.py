@@ -5,7 +5,7 @@ from __future__ import annotations
 import unittest
 
 import _bootstrap  # noqa: F401
-from networkgui.wifi import (
+from winnettools.wifi import (
     ERROR_ACCESS_DENIED,
     ERROR_NOT_FOUND,
     ERROR_SERVICE_NOT_ACTIVE,

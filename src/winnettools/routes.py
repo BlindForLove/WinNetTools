@@ -8,8 +8,8 @@ import subprocess
 from dataclasses import dataclass
 from typing import Any, Optional
 
-from networkgui.syspaths import netsh_exe, powershell_exe, safe_subprocess_cwd
-from networkgui.wifi import decode_console_bytes
+from winnettools.syspaths import netsh_exe, powershell_exe, safe_subprocess_cwd
+from winnettools.wifi import decode_console_bytes
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
